@@ -5,12 +5,23 @@
 # local workers itself.
 #
 # Usage:
-#   ./launch.sh                 # foreground; main.py output goes to your terminal
-#   nohup ./launch.sh > logs/main.log 2>&1 &
+#   ./launch.sh                 # auto-create/attach tmux session "aiko" and run
+#   ./launch.sh --no-tmux       # run in the current terminal
+#   nohup ./launch.sh --no-tmux > logs/main.log 2>&1 &
 set -u
 
 export PATH="$HOME/.local/bin:$PATH"
-BASE="/home/oppa-ai/Aiko-chan"
+SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
+BASE="$(cd "$(dirname "$SCRIPT")" && pwd)"
+
+# Run inside a persistent tmux session unless already in tmux or explicitly disabled.
+if [ -z "${TMUX:-}" ] && [ "${1:-}" != "--no-tmux" ] && [ -t 0 ] && command -v tmux >/dev/null 2>&1; then
+  exec tmux new-session -A -s aiko -c "$BASE" "$SCRIPT --no-tmux"
+fi
+if [ "${1:-}" = "--no-tmux" ]; then
+  shift
+fi
+
 cd "$BASE" || exit 1
 
 log() { printf '[launch %s] %s\n' "$(date '+%H:%M:%S')" "$*"; }

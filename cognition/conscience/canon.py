@@ -65,7 +65,7 @@ _STOP = frozenset({
 
 # A norm must clear this to count at all. Incidental single-token overlap is
 # noise; without a floor it accumulates into a verdict nobody can justify.
-_MIN_NORM_SCORE = 0.18
+_MIN_NORM_SCORE = 0.25
 
 
 def _tokens(text: str) -> frozenset[str]:
@@ -318,7 +318,7 @@ class CanonStore:
         for idx in order:
             norm = norms[int(idx)]
             sim = float(sims[int(idx)])
-            if sim < 0.25 or norm.id in existing or "root" in norm.tags:
+            if sim < 0.35 or norm.id in existing or "root" in norm.tags:
                 continue
             # Semantic hits are discounted relative to trigger matches — a
             # vector neighbour is a weaker claim than a literal phrase hit —

@@ -174,13 +174,15 @@ AGENT_UPFRONT_MIN_SCORE = float(os.getenv("AGENT_UPFRONT_MIN_SCORE", "0.10"))
 # path. Graph playbooks remain deterministic; low-confidence Needle outputs
 # intentionally fall back to the configured conversational LLM.
 AGENT_REACT_BACKEND = os.getenv("AGENT_REACT_BACKEND", "openai").strip().lower()
-NEEDLE_BASE_URL = os.getenv("NEEDLE_BASE_URL", "http://127.0.0.1:8082")
+NEEDLE_BASE_URL = os.getenv("NEEDLE_BASE_URL", "local://research")
 NEEDLE_TIMEOUT = float(os.getenv("NEEDLE_TIMEOUT", "15"))
 NEEDLE_CONFIDENCE_THRESHOLD = float(os.getenv("NEEDLE_CONFIDENCE_THRESHOLD", "0.85"))
 NEEDLE_WORKERS = os.getenv("NEEDLE_WORKERS", "")
 # Empty/whitespace env values are a config smell, not a valid int: int("")
 # raised ValueError on every ReAct turn and escalated straight past Needle.
 NEEDLE_MAX_WORKERS = (os.getenv("NEEDLE_MAX_WORKERS", "").strip() or "4")
+NEEDLE_LOCAL = os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"}
+NEEDLE_WEIGHTS = os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact")
 
 # Needle circuit breaker. A hung/unreachable Needle burns its full timeout on
 # every turn (x4 workers), which is pure latency when the server is known-dead.
@@ -2036,7 +2038,9 @@ def _needle_multi_agent_message(messages, tools, token_callback):
         default_confidence_threshold=NEEDLE_CONFIDENCE_THRESHOLD,
         max_workers=max_workers,
     )
-    results = NeedleOrchestrator(workers).complete(_needle_prompt(messages), tools)
+    results = NeedleOrchestrator(
+        workers, local=NEEDLE_LOCAL, weights=NEEDLE_WEIGHTS
+    ).complete(_needle_prompt(messages), tools)
     calls = []
     seen: set[tuple[str, str]] = set()
     for result in results:

@@ -9,7 +9,8 @@ executed only through Aiko's registry + approval gates. Needle never
 runs tools directly.
 
 Jetson Orin Nano 8GB tuning:
-  - Default max 2 workers (NEEDLE_MAX_WORKERS caps at 4; on 8GB keep 2).
+  - Four local workers by default (NEEDLE_MAX_WORKERS=4), one persistent
+    Python process per role; lower if CPU/RAM gets tight.
   - 15s per-worker timeout, 0.85 confidence threshold — low-confidence
     or unavailable workers fall back to the main LLM with a clear note.
   - Prompts are short (task capped at 1500 chars) so small local Needle
@@ -58,8 +59,10 @@ def needle_team_status() -> str:
             return json_block("needle_team_status", {
                 "ok": True, "configured": False, "workers": [],
                 "hint": 'Set NEEDLE_WORKERS JSON array, e.g. [{"id":"research","role":"researcher",'
-                        '"base_url":"http://127.0.0.1:8082","allowed_tools":["adaptive_search"]}]',
+                        '"base_url":"local://research","allowed_tools":["adaptive_search"]}]',
                 "backend": os.getenv("AGENT_REACT_BACKEND", "openai"),
+                "local": os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"},
+                "weights": os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact"),
             })
         try:
             max_w = int(os.getenv("NEEDLE_MAX_WORKERS", "4"))
@@ -72,6 +75,8 @@ def needle_team_status() -> str:
             "ok": True, "configured": True, "count": len(workers),
             "workers": [_worker_summary(w) for w in workers],
             "backend": os.getenv("AGENT_REACT_BACKEND", "openai"),
+            "local": os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"},
+            "weights": os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact"),
             "note": "Needle proposes tool calls only; Aiko validates + executes.",
         })
     except Exception as e:
@@ -116,6 +121,8 @@ def needle_team_run(task: str = "", tools_hint: str = "") -> str:
             max_w = int(os.getenv("NEEDLE_MAX_WORKERS", "4"))
             timeout = float(os.getenv("NEEDLE_TIMEOUT", "15"))
             conf = float(os.getenv("NEEDLE_CONFIDENCE_THRESHOLD", "0.85"))
+            local = os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"}
+            weights = os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact")
         except ValueError as e:
             return json_block("needle_team_run", {"ok": False, "error": f"bad Needle env: {e}"})
         try:
@@ -131,7 +138,7 @@ def needle_team_run(task: str = "", tools_hint: str = "") -> str:
         if hint:
             schemas = [s for s in schemas if s.get("function", {}).get("name") in hint]
 
-        orchestrator = NeedleOrchestrator(workers)
+        orchestrator = NeedleOrchestrator(workers, local=local, weights=weights)
         try:
             results = orchestrator.complete(task, schemas)
         except NeedleError as e:

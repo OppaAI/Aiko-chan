@@ -706,19 +706,17 @@ class ConscienceCircuitCore:
     def _strong_refusal_evidence(retrieved, slm_result, layers) -> bool:
         """Whether a REFUSE may stand without asking a human first.
 
-        True when a prohibition engaged at trigger strength, when the SLM
-        read the norms and participated in the blend, or when deliberation
-        confirmed the reading. Anything else is weak retrieval alone.
+        True only when a prohibition engaged at trigger strength — a literal
+        grounding in the canon. Model-only agreement (an SLM lean or a
+        deliberation confirmation) no longer sustains a flat refusal on its
+        own: small judges demonstrably confirm embedding noise (seen live: a
+        theft-norm refusal of a bare name-call), so that class now escalates
+        to a human instead. Default-closed still holds — an unanswered
+        escalation resolves to refuse — so nothing genuinely harmful is newly
+        allowed; it is just no longer refused unilaterally.
         """
-        if slm_result is not None:
-            # A neutral or unknown model answer is not confirmation of a
-            # prohibition. It must not turn weak retrieval into a refusal.
-            # A negative model axis is independent confirmation.
-            s_v, s_h, _s_c, _s_reasons, _s_cited = slm_result
-            if s_v < 0.0 or s_h < 0.0:
-                return True
-        if "deliberate" in layers:
-            return True
+        # slm_result / layers deliberately unused: model agreement alone is
+        # not refusal-grade evidence. Kept in the signature for call compat.
         return ConscienceCircuitCore._best_prohibition(retrieved) >= _TRIGGER_LEVEL
 
     @staticmethod

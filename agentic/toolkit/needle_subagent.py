@@ -9,9 +9,9 @@ context kills it in 2-3 operations. Claude Code / Codex solve this with
 subagents that have their own isolated context — the parent only ever
 sees a compact summary.
 
-Needle 3 runs as a separate local server process, so it already has an
-isolated context. This module runs a bounded ReAct loop against a Needle
-worker:
+Needle 3 runs as a separate local worker process (a persistent Python
+subprocess), so it already has an isolated context. This module runs a
+bounded ReAct loop against that Needle worker:
 
     task -> Needle proposes tools -> Aiko validates + executes ->
     results back to Needle -> repeat -> Needle returns summary
@@ -86,7 +86,7 @@ def needle_subagent(task: str = "", tools_hint: str = "", context: str = "") -> 
     never touches the caller's context.
     """
     try:
-        from agentic.needle import NeedleClient, NeedleError, NeedleLowConfidence
+        from agentic.needle import NeedleClient, NeedleError, NeedleLowConfidence, get_local_client
         from agentic.needle_orchestrator import load_needle_workers
         from agentic.registry import registry
     except ImportError as e:
@@ -129,11 +129,21 @@ def needle_subagent(task: str = "", tools_hint: str = "", context: str = "") -> 
     if not allowed:
         return json_block("needle_subagent", {"ok": False, "error": "no allowed tools resolved"})
 
-    client = NeedleClient(
-        worker.base_url,
-        timeout=worker.timeout,
-        confidence_threshold=worker.confidence_threshold,
-    )
+    local = os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"}
+    weights = os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact")
+    if local:
+        client = get_local_client(
+            worker.base_url,
+            timeout=worker.timeout,
+            confidence_threshold=worker.confidence_threshold,
+            weights=weights,
+        )
+    else:
+        client = NeedleClient(
+            worker.base_url,
+            timeout=worker.timeout,
+            confidence_threshold=worker.confidence_threshold,
+        )
 
     # ---- bounded ReAct loop ----
     transcript = deque(maxlen=4)

@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any
 
-from agentic.needle import NeedleClient, NeedleError, NeedleResponse
+from agentic.needle import NeedleClient, NeedleError, NeedleResponse, get_local_client
 
 try:
     from system.log import get_logger as _get_logger
@@ -171,11 +171,15 @@ class NeedleOrchestrator:
         workers: tuple[NeedleWorkerSpec, ...],
         *,
         client_factory: Callable[..., NeedleClient] = NeedleClient,
+        local: bool = False,
+        weights: str | None = None,
     ) -> None:
         if not workers:
             raise NeedleError("Needle multi-worker backend requires at least one configured worker")
         self.workers = workers
         self._client_factory = client_factory
+        self.local = local
+        self.weights = weights
 
     @staticmethod
     def _tools_for_worker(worker: NeedleWorkerSpec, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -191,11 +195,19 @@ class NeedleOrchestrator:
         if not worker_tools:
             return NeedleWorkerResult(worker.id, worker.role, error="no allowed tools are available for this turn")
         try:
-            client = self._client_factory(
-                worker.base_url,
-                timeout=worker.timeout,
-                confidence_threshold=worker.confidence_threshold,
-            )
+            if self.local:
+                client = get_local_client(
+                    worker.base_url,
+                    timeout=worker.timeout,
+                    confidence_threshold=worker.confidence_threshold,
+                    weights=self.weights,
+                )
+            else:
+                client = self._client_factory(
+                    worker.base_url,
+                    timeout=worker.timeout,
+                    confidence_threshold=worker.confidence_threshold,
+                )
             return NeedleWorkerResult(
                 worker.id,
                 worker.role,

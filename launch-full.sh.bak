@@ -1,0 +1,98 @@
+#!/bin/bash
+# Aiko-chan full-stack launcher (replaces the systemd units)
+# Starts the LLM router (Ministral + Harrier), MioTTS, Needle playgrounds,
+# Laya conscience, then runs `uv run main.py` in the foreground.
+#
+# Usage:
+#   ./launch.sh                 # foreground; main.py output goes to your terminal
+#   nohup ./launch.sh > logs/main.log 2>&1 &
+#
+# The PIDs of background services land in run/. Nothing here auto-starts on boot.
+set -u
+
+export PATH="$HOME/.local/bin:$PATH"
+BASE="/home/oppa-ai/Aiko-chan"
+LOGS="$BASE/logs"
+RUN="$BASE/run"
+mkdir -p "$LOGS" "$RUN"
+cd "$BASE" || exit 1
+
+log() { printf '[launch %s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
+
+wait_port() {
+  local port=$1 limit=${2:-120} i=0
+  while [ "$i" -lt "$limit" ]; do
+    if ss -ltn "sport = :$port" 2>/dev/null | grep -q LISTEN; then return 0; fi
+    sleep 1; i=$((i + 1))
+  done
+  log "TIMEOUT: port $port not listening after ${limit}s"
+  return 1
+}
+
+wait_http() {
+  local url=$1 limit=${2:-60} i=0
+  while [ "$i" -lt "$limit" ]; do
+    if curl -sf --max-time 2 "$url" >/dev/null 2>&1; then return 0; fi
+    sleep 1; i=$((i + 1))
+  done
+  log "TIMEOUT: HTTP $url not ready after ${limit}s"
+  return 1
+}
+
+start_bg() {
+  local name=$1 logfile=$2
+  shift 2
+  log "starting $name -> $logfile"
+  nohup "$@" >>"$logfile" 2>&1 &
+  echo $! > "$RUN/$name.pid"
+}
+
+# Refuse to stack a second copy on top of a running one.
+for p in 8080 18089 8082 8083 8084 8085 8093 8787; do
+  if ss -ltn "sport = :$p" 2>/dev/null | grep -q LISTEN; then
+    log "port $p is already in use; stop the old stack first"
+    exit 1
+  fi
+done
+
+# 1) LLM router: Ministral (chat) + Harrier (embeddings)
+start_bg router "$LOGS/router.log" \
+  /home/oppa-ai/llama.cpp/build/bin/llama-server \
+  --models-preset "$BASE/models/models.ini" \
+  --models-max 2 --host 0.0.0.0 --port 8080
+wait_port 8080 180 || exit 1
+
+# 2) MioTTS (voice); shares the router's LLM context
+MIOTTS=(
+  /home/oppa-ai/mio-tts-cpp/build/mio-tts-server
+  -m "$BASE/models/miotts/MioTTS-0.1B-Q4_K_M.gguf"
+  -mv "$BASE/models/miotts/miocodec.gguf"
+  --tts-wavlm-model "$BASE/models/miotts/wavlm_base_plus_2l_f32.gguf"
+  --reference-file-json '[{"key":"deredere","path":"/home/oppa-ai/Aiko-chan/models/miotts/deredere.emb.gguf"},{"key":"jp_female","path":"/home/oppa-ai/Aiko-chan/models/miotts/jp_female.emb.gguf"},{"key":"kuudere","path":"/home/oppa-ai/Aiko-chan/models/miotts/kuudere.emb.gguf"},{"key":"normaldere","path":"/home/oppa-ai/Aiko-chan/models/miotts/normaldere.emb.gguf"},{"key":"tsundere","path":"/home/oppa-ai/Aiko-chan/models/miotts/tsundere.emb.gguf"}]'
+  --repeat-penalty 1.15 --ctx-size 1024 -np 1 --llm-shared-context on --threads 6
+)
+start_bg miotts "$LOGS/miotts.log" "${MIOTTS[@]}"
+wait_port 18089 60 || exit 1
+wait_http http://127.0.0.1:18089/health 60 || log "warning: miotts /health not ready"
+
+# 3) Warm the models so the first real request isn't a cold load
+log "warming models (ministral/harrier/miotts)..."
+bash "$BASE/models/warmup_models.sh" || log "warning: warmup script returned an error"
+
+# 4) Needle memory playgrounds (ports 8082-8085)
+for p in 8082 8083 8084 8085; do
+  start_bg "needle-$p" "$LOGS/needle-$p.log" \
+    /home/oppa-ai/.venvs/aiko/bin/needle playground \
+    --weights "$BASE/models/needle3.cact" --host 127.0.0.1 --port "$p"
+  wait_port "$p" 30 || log "warning: needle $p not up"
+done
+
+# 5) Laya conscience last (needs headroom; falls back if it can't start)
+start_bg laya "$LOGS/laya.log" \
+  /home/oppa-ai/ggmlc/build/examples/laya/laya serve \
+  "$BASE/models/laya/conscience-phase3-ft3-q8_0.gguf" --port 8093 --device cuda
+wait_port 8093 60 || log "warning: laya not up; Aiko will use the lexical fallback"
+
+# 6) Aiko itself
+log "starting Aiko: uv run main.py"
+exec uv run main.py

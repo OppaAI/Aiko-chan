@@ -16,15 +16,26 @@ BASE="$(cd "$(dirname "$SCRIPT")" && pwd)"
 
 # Stable session key for Aiko's WebUI/bridge; regenerate only if missing.
 if [ -z "${SECRET_KEY:-}" ] && [ -f "$HOME/.aiko/aiko_web_secret" ]; then
-  export SECRET_KEY="$(cat "$HOME/.aiko/aiko_web_secret")"
+  export SECRET_KEY=$(cat "$HOME/.aiko/aiko_web_secret")
 fi
 
+# Separate launch.sh-only --no-tmux from the args passed to main.py.
+no_tmux=0
+run_args=()
+for arg in "$@"; do
+  if [ "$arg" = "--no-tmux" ]; then
+    no_tmux=1
+  else
+    run_args+=("$arg")
+  fi
+done
+set -- "${run_args[@]}"
+
 # Run inside a persistent tmux session unless already in tmux or explicitly disabled.
-if [ -z "${TMUX:-}" ] && [ "${1:-}" != "--no-tmux" ] && [ -t 0 ] && command -v tmux >/dev/null 2>&1; then
-  exec tmux new-session -A -s aiko -c "$BASE" "$SCRIPT --no-tmux"
-fi
-if [ "${1:-}" = "--no-tmux" ]; then
-  shift
+if [ -z "${TMUX:-}" ] && [ "$no_tmux" -eq 0 ] && [ -t 0 ] && command -v tmux >/dev/null 2>&1; then
+  tmux_cmd="$SCRIPT --no-tmux"
+  for arg in "$@"; do tmux_cmd+=" $(printf '%q' "$arg")"; done
+  exec tmux new-session -A -s aiko -c "$BASE" "$tmux_cmd"
 fi
 
 cd "$BASE" || exit 1
@@ -67,31 +78,15 @@ start_hermes_services() {
     tmux kill-session -t aiko-bridge 2>/dev/null || true
     tmux new-session -d -s aiko-bridge "cd '$BASE' && .venv/bin/python aiko_bridge.py 2>&1 | tee -a /tmp/aiko_bridge.log"
   else
-    pkill -f "$BASE/aiko_openai_proxy.py" 2>/dev/null || true
-    pkill -f "$BASE/aiko_bridge.py" 2>/dev/null || true
     nohup "$BASE/.venv/bin/python" "$BASE/aiko_openai_proxy.py" >> /tmp/aiko_openai_proxy.log 2>&1 &
     nohup "$BASE/.venv/bin/python" "$BASE/aiko_bridge.py" >> /tmp/aiko_bridge.log 2>&1 &
   fi
 }
-
-# Stop the Hermes bridge/proxy when this launcher exits (e.g. Ctrl-C in the
-# aiko tmux pane), so they never outlive the WebUI they connect to.
-cleanup_hermes_services() {
-  if command -v tmux >/dev/null 2>&1; then
-    tmux kill-session -t aiko-openai 2>/dev/null || true
-    tmux kill-session -t aiko-bridge 2>/dev/null || true
-  fi
-  pkill -f "$BASE/aiko_openai_proxy.py" 2>/dev/null || true
-  pkill -f "$BASE/aiko_bridge.py" 2>/dev/null || true
-}
-trap cleanup_hermes_services EXIT
-
 start_hermes_services
-wait_port 8792 30 || log "warning: Hermes proxy :8792 not listening yet"
-wait_port 8791 30 || log "warning: Hermes bridge :8791 not listening yet"
 log "started Hermes proxy/bridge (tmux: aiko-openai, aiko-bridge)"
-log "starting Aiko: uv run main.py"
-uv run main.py
-status=$?
-log "Aiko exited with status $status"
-exit $status
+if [ "$#" -gt 0 ]; then
+  log "starting Aiko: uv run main.py $*"
+else
+  log "starting Aiko: uv run main.py"
+fi
+exec uv run main.py "$@"

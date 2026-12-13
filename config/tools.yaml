@@ -2120,6 +2120,26 @@
       "needs_approval": true
     },
     {
+      "handler": "agentic.toolkit.coding:opencode_coder",
+      "name": "opencode_coder",
+      "description": "Run a coding task with OpenCode on the PC (APPROVAL REQUIRED).",
+      "props": {
+        "prompt": {"type": "string", "description": "Coding task for OpenCode"},
+        "workdir": {"type": "string", "description": "Absolute workspace path (default /home/oppa-ai/AGi)"},
+        "timeout": {"type": "integer", "description": "Seconds, 5-900 (default 300)"},
+        "model": {"type": "string", "description": "Optional OpenCode model override"},
+        "worktree": {"type": "boolean", "description": "Use an isolated git worktree (default true)"},
+        "auto": {"type": "boolean", "description": "Let OpenCode approve its own permissions (default true)"}
+      },
+      "required": ["prompt"],
+      "domain": "coding",
+      "react": true,
+      "graph": true,
+      "wiki": false,
+      "skill": false,
+      "needs_approval": true
+    },
+    {
       "handler": "agentic.toolkit.flow:slack_send",
       "name": "slack_send",
       "description": "Send a Slack message through the running Slack adapter. chat_id defaults to the most recent Slack conversation (the owner). Two-way channel — no approval needed.",

@@ -28,7 +28,7 @@ APPROVAL_REQUIRED_TOOLS = ("post_job_post_social", "post_photo_social", "post_vi
 # Code-writing tools always require human approval, even if tools.yaml drifts.
 # (The @tool() decorator ignores needs_approval kwargs when a catalog entry
 # already exists, so this post-hoc enforcement is the durable gate.)
-CODE_WRITE_APPROVAL_TOOLS = ("repo_write_file", "repo_replace_text", "code_apply_patch")
+CODE_WRITE_APPROVAL_TOOLS = ("repo_write_file", "repo_replace_text", "code_apply_patch", "opencode_coder")
 
 
 @dataclass

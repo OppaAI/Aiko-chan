@@ -43,6 +43,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from agentic.registry import TOOLS, tool
@@ -337,9 +339,6 @@ def code_lint(relative_path: str = "") -> str:
     except Exception as e:
         return json_block("code_lint", {"ok": False, "error": str(e)[:250]})
 
-
-__all__ = ["code_plan", "code_diff_preview", "code_apply_patch", "code_apply_correction",
-           "code_run_tests", "code_lint", "sandbox_run", "ssh_run", "shell_run"]
 
 # ── sandbox_run — execute Python in a confined sandbox ──────────────────
 #
@@ -666,3 +665,80 @@ def shell_run(command: str = "", cwd: str = "", timeout: int = SHELL_TIMEOUT) ->
         return json_block("shell_run", {"ok": False, "error": f"timeout after {timeout}s"})
     except Exception as e:
         return json_block("shell_run", {"ok": False, "error": str(e)[:300]})
+
+
+@tool(
+    _spec("opencode_coder", "Run a coding task with OpenCode on the PC (APPROVAL REQUIRED)."),
+    description=(
+        "Run a coding task with OpenCode on the PC. Returns the final text, "
+        "session ID, and an isolated worktree diff when worktree is true. "
+        "Approval required; use for larger tasks than Aiko's small-patch loop."
+    ),
+    graph=True,
+    react=True,
+    domain="coding",
+    needs_approval=True,
+)
+def opencode_coder(
+    prompt: str = "",
+    workdir: str = "/home/oppa-ai/AGi",
+    timeout: int = 300,
+    model: str = "",
+    worktree: bool = True,
+    auto: bool = True,
+) -> str:
+    """Delegate a coding task to OpenCode on the PC.
+
+    The PC bridge must be running on AIKO_OPENCODE_URL (default
+    http://192.168.55.100:8793/coder) with the shared token in
+    AIKO_OPENCODE_TOKEN or ~/.aiko/opencode_coder.token.
+    """
+    try:
+        prompt = (prompt or "").strip()
+        if not prompt:
+            return json_block("opencode_coder", {"ok": False, "error": "prompt required"})
+        timeout = max(5, min(int(timeout or 300), 900))
+        url = (os.getenv("AIKO_OPENCODE_URL") or "http://192.168.55.100:8793/coder").strip()
+        token = (os.getenv("AIKO_OPENCODE_TOKEN") or "").strip()
+        if not token:
+            token_path = Path(os.path.expanduser("~/.aiko/opencode_coder.token"))
+            if token_path.is_file():
+                token = token_path.read_text(encoding="utf-8").strip()
+        if not token:
+            return json_block("opencode_coder", {
+                "ok": False,
+                "error": "OpenCode bridge token not configured (set AIKO_OPENCODE_TOKEN or ~/.aiko/opencode_coder.token)",
+            })
+        payload = {
+            "prompt": prompt[:20000],
+            "workdir": workdir or "/home/oppa-ai/AGi",
+            "timeout": timeout,
+            "model": model or "",
+            "worktree": bool(worktree),
+            "auto": bool(auto),
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-OpenCode-Token": token},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout + 30) as resp:
+            raw = resp.read(2_000_001).decode("utf-8", errors="replace")
+        if len(raw) > 2_000_000:
+            return json_block("opencode_coder", {"ok": False,
+                "error": "bridge response exceeded the 2MB read cap; retry with a smaller task"})
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": "bridge returned a non-object"}
+        result["bridge"] = "opencode-coder"
+        return json_block("opencode_coder", result)
+    except urllib.error.HTTPError as exc:
+        body = exc.read(2000).decode("utf-8", errors="replace")
+        return json_block("opencode_coder", {"ok": False, "error": f"bridge HTTP {exc.code}: {body[:500]}"})
+    except Exception as e:
+        return json_block("opencode_coder", {"ok": False, "error": str(e)[:500]})
+
+
+__all__ = ["code_plan", "code_diff_preview", "code_apply_patch", "code_apply_correction",
+           "code_run_tests", "code_lint", "sandbox_run", "ssh_run", "shell_run", "opencode_coder"]

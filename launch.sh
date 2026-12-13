@@ -5,12 +5,39 @@
 # local workers itself.
 #
 # Usage:
-#   ./launch.sh                 # foreground; main.py output goes to your terminal
-#   nohup ./launch.sh > logs/main.log 2>&1 &
+#   ./launch.sh                 # auto-create/attach tmux session "aiko" and run
+#   ./launch.sh --no-tmux       # run in the current terminal
+#   nohup ./launch.sh --no-tmux > logs/main.log 2>&1 &
 set -u
 
 export PATH="$HOME/.local/bin:$PATH"
-BASE="/home/oppa-ai/Aiko-chan"
+SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
+BASE="$(cd "$(dirname "$SCRIPT")" && pwd)"
+
+# Stable session key for Aiko's WebUI/bridge; regenerate only if missing.
+if [ -z "${SECRET_KEY:-}" ] && [ -f "$HOME/.aiko/aiko_web_secret" ]; then
+  export SECRET_KEY=$(cat "$HOME/.aiko/aiko_web_secret")
+fi
+
+# Separate launch.sh-only --no-tmux from the args passed to main.py.
+no_tmux=0
+run_args=()
+for arg in "$@"; do
+  if [ "$arg" = "--no-tmux" ]; then
+    no_tmux=1
+  else
+    run_args+=("$arg")
+  fi
+done
+set -- "${run_args[@]}"
+
+# Run inside a persistent tmux session unless already in tmux or explicitly disabled.
+if [ -z "${TMUX:-}" ] && [ "$no_tmux" -eq 0 ] && [ -t 0 ] && command -v tmux >/dev/null 2>&1; then
+  tmux_cmd="$SCRIPT --no-tmux"
+  for arg in "$@"; do tmux_cmd+=" $(printf '%q' "$arg")"; done
+  exec tmux new-session -A -s aiko -c "$BASE" "$tmux_cmd"
+fi
+
 cd "$BASE" || exit 1
 
 log() { printf '[launch %s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
@@ -36,10 +63,30 @@ wait_http() {
 }
 
 # The systemd units are enabled; if they somehow aren't up, say so clearly.
-wait_port 8080 180 || { log "ERROR: LLM router is not up. Check: systemctl status llm-router.service"; exit 1; }
+wait_port 9934 180 || { log "ERROR: LLM router is not up. Check: systemctl status llm-router.service"; exit 1; }
 wait_port 18089 60 || log "warning: MioTTS is not up; TTS may be unavailable"
 wait_http http://127.0.0.1:18089/health 60 || log "warning: MioTTS /health not ready"
 wait_port 8093 60 || log "warning: Laya is not up; Aiko will use the lexical fallback"
 
-log "starting Aiko: uv run main.py"
-exec uv run main.py
+# Start the Hermes bridge/proxy. They are independent of Aiko's launcher;
+# the proxy holds the OppaAI session and exposes :8792 for Hermes, while the
+# bridge exposes the aiko_chat MCP tool on :8791.
+start_hermes_services() {
+  if command -v tmux >/dev/null 2>&1; then
+    tmux kill-session -t aiko-openai 2>/dev/null || true
+    tmux new-session -d -s aiko-openai "cd '$BASE' && .venv/bin/python aiko_openai_proxy.py 2>&1 | tee -a /tmp/aiko_openai_proxy.log"
+    tmux kill-session -t aiko-bridge 2>/dev/null || true
+    tmux new-session -d -s aiko-bridge "cd '$BASE' && .venv/bin/python aiko_bridge.py 2>&1 | tee -a /tmp/aiko_bridge.log"
+  else
+    nohup "$BASE/.venv/bin/python" "$BASE/aiko_openai_proxy.py" >> /tmp/aiko_openai_proxy.log 2>&1 &
+    nohup "$BASE/.venv/bin/python" "$BASE/aiko_bridge.py" >> /tmp/aiko_bridge.log 2>&1 &
+  fi
+}
+start_hermes_services
+log "started Hermes proxy/bridge (tmux: aiko-openai, aiko-bridge)"
+if [ "$#" -gt 0 ]; then
+  log "starting Aiko: uv run main.py $*"
+else
+  log "starting Aiko: uv run main.py"
+fi
+exec uv run main.py "$@"

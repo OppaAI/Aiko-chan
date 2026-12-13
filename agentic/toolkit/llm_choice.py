@@ -22,7 +22,7 @@ from .common import chat_completions_create
 
 log = get_logger(__name__)
 
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8080/v1")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:9934/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "ministral")
 _LLM_CLIENT = None
 

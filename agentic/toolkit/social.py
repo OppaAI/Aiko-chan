@@ -296,7 +296,7 @@ def _require_approved(draft_dir: Path) -> None:
 # Shared text LLM (used for both the weekly memory-selection prompt and the
 # photo caption-selection prompt).
 LLM_MODEL = os.getenv("REFLECT_MODEL", os.getenv("LLM_MODEL", "ministral"))
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8080/v1")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:9934/v1")
 _LLM_CLIENT = OpenAI(base_url=LLM_BASE_URL, api_key=os.getenv("LLM_API_KEY", "") or "not-needed")
 
 
@@ -794,7 +794,7 @@ MAX_CAPTION_CHARS = _int_env("PHOTO_SOCIAL_MAX_CHARS", 260)
 # Defaults to the main ministral endpoint (Ministral 3 is multimodal), since
 # no dedicated vision model (e.g. MiniCPM-V) is currently deployed.
 VISION_MODEL = os.getenv("VISION_MODEL", os.getenv("REFLECT_VISION_MODEL", "ministral"))
-VISION_BASE_URL = os.getenv("VISION_BASE_URL", os.getenv("LLM_BASE_URL", "http://localhost:8080/v1"))
+VISION_BASE_URL = os.getenv("VISION_BASE_URL", os.getenv("LLM_BASE_URL", "http://localhost:9934/v1"))
 _VISION_CLIENT = OpenAI(
     base_url=VISION_BASE_URL,
     api_key=os.getenv("VISION_API_KEY", "") or os.getenv("LLM_API_KEY", "") or "not-needed",

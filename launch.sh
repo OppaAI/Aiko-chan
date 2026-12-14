@@ -29,6 +29,11 @@ for arg in "$@"; do
     run_args+=("$arg")
   fi
 done
+# Text-only for now: Aiko's TTS/ASR stay off at boot. Explicit args still
+# override this; with no extra args, add --text.
+if [ "${#run_args[@]}" -eq 0 ]; then
+  run_args=(--text)
+fi
 set -- "${run_args[@]}"
 
 # Run inside a persistent tmux session unless already in tmux or explicitly disabled.
@@ -64,8 +69,10 @@ wait_http() {
 
 # The systemd units are enabled; if they somehow aren't up, say so clearly.
 wait_port 9934 180 || { log "ERROR: LLM router is not up. Check: systemctl status llm-router.service"; exit 1; }
-wait_port 18089 60 || log "warning: MioTTS is not up; TTS may be unavailable"
-wait_http http://127.0.0.1:18089/health 60 || log "warning: MioTTS /health not ready"
+# MioTTS is intentionally disabled (miotts.service inactive). Keep these
+# lines for re-enabling, but do not block Aiko startup on 18089.
+# wait_port 18089 60 || log "warning: MioTTS is not up; TTS may be unavailable"
+# wait_http http://127.0.0.1:18089/health 60 || log "warning: MioTTS /health not ready"
 wait_port 8093 60 || log "warning: Laya is not up; Aiko will use the lexical fallback"
 
 # Start the Hermes bridge/proxy. They are independent of Aiko's launcher;

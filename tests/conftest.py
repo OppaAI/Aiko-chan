@@ -18,7 +18,13 @@ import pytest
 # Real-service runs require an explicit opt-in; normal tests get private paths
 # before config/auth/log modules are imported, including during collection.
 _LIVE = "--run-live" in sys.argv
-_TEST_ROOT = tempfile.TemporaryDirectory(prefix="aiko-pytest-") if not _LIVE else None
+# --run-live opts into real services (llama/embedders), never into writing test
+# identities under the operator's real ~/.aiko. User space stays in /tmp unless
+# AIKO_ALLOW_REAL_USER_DIRS=1 says otherwise on purpose.
+_ALLOW_REAL_USER_DIRS = (os.getenv("AIKO_ALLOW_REAL_USER_DIRS") or "").strip().lower() in (
+    "1", "true", "yes")
+_TEST_ROOT = (tempfile.TemporaryDirectory(prefix="aiko-pytest-")
+              if not _ALLOW_REAL_USER_DIRS else None)
 if _TEST_ROOT is not None:
     for key, suffix in {"WORKSPACE_ROOT": "workspace", "USER_SPACE_ROOT": "users",
                         "ENV_AGE_PATH": "no-secrets.age", "AIKO_LOG_DIR": "logs",

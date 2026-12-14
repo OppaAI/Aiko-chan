@@ -168,6 +168,31 @@ def _user_state_root_value() -> str:
     )
 
 
+def assert_test_safe_root(root: str | os.PathLike[str]) -> None:
+    """Refuse to write user state under the real ~/.aiko from a test run.
+
+    A pytest run that loses its USER_SPACE_ROOT redirect (``--run-live``, a
+    stray script, a fixture that clears env) otherwise leaves test identities --
+    and multi-hundred-MB codebase indexes -- behind forever. Set
+    ``AIKO_ALLOW_REAL_USER_DIRS=1`` for a deliberate override.
+    """
+    if (os.getenv("AIKO_ALLOW_REAL_USER_DIRS") or "").strip().lower() in ("1", "true", "yes"):
+        return
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    real = (Path.home() / ".aiko").resolve()
+    try:
+        candidate = Path(root).expanduser().resolve()
+    except OSError:
+        return
+    if candidate == real or real in candidate.parents:
+        raise RuntimeError(
+            "refusing to write user state under the real ~/.aiko during tests; "
+            "set USER_SPACE_ROOT to a temp dir (tests/conftest.py already does) "
+            "or AIKO_ALLOW_REAL_USER_DIRS=1"
+        )
+
+
 def user_state_dir(user_id: str | None = None) -> Path:
     """Root directory for user-private mutable state.
 
@@ -178,6 +203,7 @@ def user_state_dir(user_id: str | None = None) -> Path:
     see nothing there, and no stray folder is left on disk before login.
     """
     root = Path(_user_state_root_value()).expanduser()
+    assert_test_safe_root(root)
     raw = user_id if user_id is not None else current_user_id()
     # normalise through the same alias-aware pipeline as OAuth logins so a
     # raw github_205369547 collapses to the canonical OppaAI directory.

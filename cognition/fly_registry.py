@@ -127,6 +127,12 @@ def _default_db_for(user_id: str | None) -> Path:
             return _migrate_legacy_db(target, [legacy])
 
     home_root = Path.home() / ".aiko"
+    try:  # never let a test run create identities under the real ~/.aiko
+        from system.userspace import assert_test_safe_root as _guard_user_root
+    except ImportError:
+        _guard_user_root = None
+    if _guard_user_root is not None:
+        _guard_user_root(home_root)
     home = home_root / _norm_id(user_id) / "fly_plasticity.db"
     if home.parent.parent.exists() or os.getenv("HOME"):
         return _migrate_legacy_db(home, [home_root / legacy_key / "fly_plasticity.db"])

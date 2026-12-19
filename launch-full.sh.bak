@@ -90,7 +90,7 @@ done
 # 5) Laya conscience last (needs headroom; falls back if it can't start)
 start_bg laya "$LOGS/laya.log" \
   /home/oppa-ai/ggmlc/build/examples/laya/laya serve \
-  "$BASE/models/laya/conscience-phase3-ft3-q8_0.gguf" --port 8093 --device cuda
+  "$BASE/models/laya/conscience-laya-1.0-322m-q8_0.gguf" --port 8093 --device cuda
 wait_port 8093 60 || log "warning: laya not up; Aiko will use the lexical fallback"
 
 # 6) Aiko itself

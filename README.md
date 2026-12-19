@@ -181,7 +181,7 @@ cd ggmlc
 # native runtime, CUDA backend for Jetson), then build the laya serve binary.
 ```
 
-Deployed layout (Jetson Orin): binary at `~/laya-bin/laya-sm86`, model at `models/laya/conscience-phase3-ft3-q8_0.gguf`, serving `/v1/decide`.
+Deployed layout (Jetson Orin): binary at `~/laya-bin/laya-sm86`, model at `models/laya/conscience-laya-1.0-322m-q8_0.gguf`, serving `/v1/decide`.
 
 > Full installation walkthrough → **[docs/INSTALL.md](docs/INSTALL.md)**
 

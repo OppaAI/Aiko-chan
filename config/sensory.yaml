@@ -96,7 +96,7 @@ MIOTTS_MAX_TOKENS: 600
 MIOTTS_TIMEOUT: 90  # Client HTTP timeout (s). 30s dropped 15 chunks on 2026-10-17 under load.  # Max audio-codec tokens per synthesis call; caps how long a chunk (and any trailing artifact) can run.
 MIOTTS_TEMPERATURE: 0.8  # Sampling temperature for the TTS LLM; lower = more deterministic/stable delivery.
 MIOTTS_TOP_P: 0.95  # Nucleus sampling threshold; 1.0 = no truncation of the token distribution.
-MIOTTS_REPETITION_PENALTY: 1.15  # Penalizes repeated/held audio tokens; higher discourages drawn-out trailing vowels.
+MIOTTS_REPETITION_PENALTY: 1.3  # Penalizes repeated/held audio tokens; higher discourages drawn-out trailing vowels.
 KARAOKE_TEXT: "1"  # Pace UI text by TTS audio; options: 1/0, true/false, yes/no, on/off.
 
 # Suppress microphone input during TTS and allow speaker/reverb decay afterward.

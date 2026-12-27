@@ -1514,6 +1514,8 @@ class AikoThink:
                 from cognition.memory.commands import answer_memory_request, answer_pinned_fact, memory_request
                 note_request = memory_request(user_input)
                 command, _, argument = user_input.strip().partition(" ")
+                if user_input.strip().rstrip(".!?").casefold() in {"continue my task", "resume my task"}:
+                    command, argument = "/resume", ""
                 if command.casefold() in {"/task", "/tasks", "/resume"}:
                     _verdict, _text = self._apply_gate_verdict(
                         *self._collect_inbound_gate(_gate_future, user_input, user_id),
@@ -2645,7 +2647,7 @@ class AikoThink:
         )
 
     def _task_command(self, command, argument, uid, raw, callback, system_note, gate, started):
-        from agentic.tasks import TaskUnavailable, open_task, task_overview
+        from agentic.tasks import TaskUnavailable, first_question, open_task, task_overview
         from cognition.conscience import hooks
 
         def reply(text):
@@ -2656,29 +2658,33 @@ class AikoThink:
                 return reply(task_overview(uid, argument.lower()))
             if not _AGENTIC_MODE_ON:
                 return reply("🙂: Tool use is turned off right now. I can still talk through a plan with you.")
-            if command == "/resume" and not argument:
-                return reply("🙂: Which task should I continue? Use /resume with an ID from /tasks.")
-            options = {"resume": argument.lower()} if command == "/resume" else {"goal": argument}
+            parts = argument.split(maxsplit=1)
+            options = ({"resume": parts[0].lower() if parts else "", "answer": parts[1] if len(parts) > 1 else ""}
+                       if command == "/resume" else {"goal": argument})
             with open_task(uid, **options) as run:
+                if not run.resumed and (question := first_question(run.goal)):
+                    run.ask(question)
+                    return reply(f"🤔: {question}\nYou can answer with /resume {run.id} followed by your answer.")
+                request = run.request()
                 if run.resumed:
                     # Evaluate the actual stored request again under the current
                     # policy. A task ID never grants permission to take action.
                     mem = self._get_memorize()
                     future = CONTEXT_POOL.submit(
-                        hooks.gate_respond, user_input=run.goal, user_id=uid,
+                        hooks.gate_respond, user_input=request, user_id=uid,
                         llm_client=self._client, embedder=getattr(getattr(mem, "_mem", None), "_embedder", None),
                         surface="chat",
                     )
                     verdict, system_note = self._apply_gate_verdict(
-                        *self._collect_inbound_gate(future, run.goal, uid),
-                        user_input=run.goal, user_id=uid, token_callback=callback,
+                        *self._collect_inbound_gate(future, request, uid),
+                        user_input=request, user_id=uid, token_callback=callback,
                         system_note=system_note, route_t0=started)
                     if verdict == "return":
                         return system_note
                 if callback:
                     callback(f"__STATUS__:task:{run.id}\n")
                 return self.agentic_chat(
-                    run.goal, token_callback=callback, _from_route=True, system_note=system_note,
+                    request, token_callback=callback, _from_route=True, system_note=system_note,
                     gate_result=gate, task_run=run,
                 )
         except TaskUnavailable as exc:

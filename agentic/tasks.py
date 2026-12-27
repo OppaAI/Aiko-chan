@@ -27,9 +27,25 @@ CREATE TABLE IF NOT EXISTS tasks(
     pending TEXT NOT NULL, approval TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_owner_idx ON tasks(owner, updated DESC);
+CREATE TABLE IF NOT EXISTS task_dialogue(
+    task_id TEXT NOT NULL, owner TEXT NOT NULL, question TEXT NOT NULL,
+    answers TEXT NOT NULL, PRIMARY KEY(task_id, owner)
+);
 """
 _ID = re.compile(r"[0-9a-f]{10}")
 _APPROVAL = re.compile(r"(?:run-|ccc-)[0-9a-f]{6,64}")
+_ASK_FIRST = re.compile(
+    r"\bask me for (?P<detail>[^.!?\n]{2,85}?) before (?:you |starting\b|creating\b|doing\b|continuing\b)",
+    re.I,
+)
+_NOTE_QUESTION = "What would you like the note to say?"
+_NOTE_TEXT_REQUEST = re.compile(
+    r"^(?:please )?(?:save|write|create) (?:a )?note (?:titled|called|named) "
+    r"""(?P<title>[\w'-]{1,40}|"[^"\n]{1,90}"|'[^'\n]{1,90}')"""
+    r"(?:\.\s+ask me for (?:the )?(?:exact )?(?:note )?(?:text|content) "
+    r"before (?:you (?:create|write|save)|creating|writing|saving) (?:the note|it))?[.!]?$",
+    re.I,
+)
 
 
 class TaskUnavailable(Exception):
@@ -52,12 +68,23 @@ def _safe(text, limit):
     return " ".join(redact_text(str(text)).split())[:limit].replace("<", "‹").replace(">", "›")
 
 
+def first_question(goal: str) -> str:
+    """Honor an explicit instruction to ask first, even if the planner misses it."""
+    if _NOTE_TEXT_REQUEST.fullmatch(goal):
+        return _NOTE_QUESTION
+    match = _ASK_FIRST.search(goal)
+    if match:
+        detail = _safe(match["detail"], 85)
+        return f"Can you give me {detail}?"
+    return ""
+
+
 def _receipt(result):
     """Preserve useful artifact paths, never full documents or tool output."""
     receipt = {"tool": _safe(result.tool, 80), "ok": bool(result.ok)}
     if not result.ok:
         receipt["error"] = _safe(result.error_type or "failed", 60)
-    elif result.tool in {"save_note", "write_report", "repo_write_file", "code_apply_patch"}:
+    elif result.tool in {"save_note", "write_report", "repo_write_file", "code_apply_patch", "opencode_coder"}:
         try:
             payload, _ = json.JSONDecoder().raw_decode(result.content[result.content.index("{"):])
             path = payload.get("path") or payload.get("relative_path")
@@ -80,6 +107,8 @@ class TaskRun:
     approval: str = ""
     resumed: bool = False
     completed_writes: frozenset[str] = frozenset()
+    question: str = ""
+    answers: list[dict] = field(default_factory=list)
 
     def save(self):
         with self.db:
@@ -90,6 +119,37 @@ class TaskRun:
                 (self.id, self.uid, self.goal, self.status, time.time(),
                  json.dumps(self.steps, ensure_ascii=False), self.pending, self.approval),
             )
+            if self.question or self.answers:
+                self.db.execute(
+                    "INSERT INTO task_dialogue VALUES (?,?,?,?) ON CONFLICT(task_id,owner) DO UPDATE SET "
+                    "question=excluded.question,answers=excluded.answers",
+                    (self.id, self.uid, self.question, json.dumps(self.answers, ensure_ascii=False)),
+                )
+
+    def ask(self, question: str) -> None:
+        self.question = question
+        self.status = "waiting for answer"
+        self.save()
+
+    def request(self) -> str:
+        if not self.answers:
+            return self.goal
+        replies = "\n".join(f"Question: {item['question']}\nUser's answer: {item['answer']}"
+                            for item in self.answers)
+        return f"{self.goal}\n\nThe user already supplied these clarifications:\n{replies}"
+
+    def clarified_note(self) -> dict[str, str] | None:
+        """Bind a direct answer to the note body for a simple titled note."""
+        match = _NOTE_TEXT_REQUEST.fullmatch(self.goal)
+        if not match:
+            return None
+        for reply in reversed(self.answers):
+            if reply["question"] in {_NOTE_QUESTION, "Can you give me the exact text?"}:
+                title = match["title"]
+                if title[0] in {'"', "'"} and title[-1] == title[0]:
+                    title = title[1:-1]
+                return {"title": title, "content": reply["answer"]}
+        return None
 
     def before_write(self, name):
         # Commit before dispatch. A loss of power in the middle of an
@@ -136,7 +196,7 @@ class TaskRun:
 
 
 @contextmanager
-def open_task(uid: str, *, goal: str = "", resume: str = ""):
+def open_task(uid: str, *, goal: str = "", resume: str | None = None, answer: str = ""):
     """Take one per-user OS lock, automatically released even on process exit."""
     path = _path(uid)
     with path.with_suffix(".lock").open("a") as lock:
@@ -145,7 +205,17 @@ def open_task(uid: str, *, goal: str = "", resume: str = ""):
         except BlockingIOError:
             raise TaskUnavailable("I’m still working on a task for you. Please check /tasks.") from None
         with closing(_open(uid)) as db:
-            if resume:
+            if resume == "":
+                candidates = db.execute(
+                    "SELECT id FROM tasks WHERE owner=? AND status!='done' ORDER BY updated DESC LIMIT 2",
+                    (uid,),
+                ).fetchall()
+                if not candidates:
+                    raise TaskUnavailable("I don’t have an unfinished task for you. Start one with /task.")
+                if len(candidates) > 1:
+                    raise TaskUnavailable("You have several unfinished tasks. Use /tasks to choose which one to resume.")
+                resume = candidates[0][0]
+            if resume is not None:
                 if not _ID.fullmatch(resume):
                     raise TaskUnavailable("Please give me the full task ID from /tasks.")
                 row = db.execute(
@@ -167,7 +237,21 @@ def open_task(uid: str, *, goal: str = "", resume: str = ""):
                 if len(steps) >= 64:
                     raise TaskUnavailable("That task reached its step limit. Please start a smaller task.")
                 writes = frozenset(s["tool"] for s in steps if s["ok"] and s["write"])
-                run = TaskRun(db, uid, resume, goal, steps, resumed=True, completed_writes=writes)
+                dialogue = db.execute(
+                    "SELECT question,answers FROM task_dialogue WHERE task_id=? AND owner=?",
+                    (resume, uid),
+                ).fetchone()
+                question = dialogue[0] if dialogue else ""
+                answers = json.loads(dialogue[1]) if dialogue else []
+                if status == "waiting for answer" and not answer:
+                    raise TaskUnavailable(f"{question}\nReply with /resume {resume} followed by your answer.")
+                if answer:
+                    if len(answers) >= 6:
+                        raise TaskUnavailable("That task reached its clarification limit. Please start a smaller task.")
+                    if len(answer) > 500 or redact_text(answer) != answer:
+                        raise TaskUnavailable("Please keep your answer under 500 characters and leave out any secrets.")
+                    answers.append({"question": question or "Additional user direction", "answer": answer})
+                run = TaskRun(db, uid, resume, goal, steps, resumed=True, completed_writes=writes, answers=answers)
             else:
                 if not goal.strip() or len(goal) > 2400:
                     raise TaskUnavailable("Give me a goal up to 2,400 characters after /task.")
@@ -186,13 +270,14 @@ def task_overview(uid, task_id=""):
         raise TaskUnavailable("Please use /tasks or /tasks followed by a task ID.")
     with closing(_open(uid)) as db:
         rows = db.execute(
-            "SELECT id,goal,status,steps,pending,approval FROM tasks WHERE owner=? "
-            "AND (?='' OR id=?) ORDER BY updated DESC LIMIT 8", (uid, task_id, task_id),
+            "SELECT t.id,t.goal,t.status,t.steps,t.pending,t.approval,d.question FROM tasks t "
+            "LEFT JOIN task_dialogue d ON d.task_id=t.id AND d.owner=t.owner "
+            "WHERE t.owner=? AND (?='' OR t.id=?) ORDER BY t.updated DESC LIMIT 8", (uid, task_id, task_id),
         ).fetchall()
     if not rows:
         return "🙂: I couldn’t find that task." if task_id else "🙂: Give me a goal with /task and I’ll track it here."
     lines = ["🙂: Here’s where we left off."]
-    for mid, goal, status, steps, pending, approval in rows:
+    for mid, goal, status, steps, pending, approval, question in rows:
         records = json.loads(steps)
         label = "check " + pending if pending else status
         lines.append(f"• {mid}  {label}  {_safe(goal, 230 if task_id else 90)}")
@@ -202,6 +287,8 @@ def task_overview(uid, task_id=""):
                 lines.append(f"  {step['tool']} — {result}")
         if approval:
             lines.append(f"  Waiting for your review of {approval}.")
+        if question and status == "waiting for answer":
+            lines.append(f"  {question}")
     return "\n".join(lines)
 
 

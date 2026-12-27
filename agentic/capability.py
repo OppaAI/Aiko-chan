@@ -101,7 +101,8 @@ _CAPABILITY_SYSTEM_OVERLAYS: dict[str, str] = {
     "it_ops": "Run read-only diagnostics and report findings; propose fixes but never apply them unprompted.",
     "note_taking": "Persist notes and checklists via save_note/create_checklist; confirm the saved location.",
     "weather": "Aurora and space-weather outlooks via the aurora_forecast playbook; report visibility plainly.",
-    "coding": "Inspect repository files before proposing changes; show diff previews before applying patches.",
+    "coding": "Inspect repository files before proposing changes; show diff previews before applying patches. "
+              "When the user requests OpenCode output in Aiko-Playground, call opencode_coder with playground_path.",
     "everyday": "Briefings, summaries, and translations; save artifacts to notes and confirm the saved location.",
     "multi_agent": "Delegate to subagent teams for parallel investigation; combine their findings into one answer.",
 }
@@ -362,6 +363,8 @@ def match_capabilities(
     query_vector — pre-computed _CAPABILITY_INSTRUCT embedding; skips the
     redundant embedding HTTP call when provided.
     """
+    folded = user_input.casefold()
+    explicit_opencode = _term_matches(folded, "use opencode")
     if embedder is not None:
         try:
             if query_vector is not None:
@@ -375,11 +378,14 @@ def match_capabilities(
                 score = float(np.dot(query_vec, trig_vec))
                 if score >= threshold:
                     matched.append(cap.id)
+            if explicit_opencode and "coding" not in matched:
+                matched.append("coding")
             return matched
         except Exception:
             log.warning("capability: embedding matching failed, falling back to phrase matching")
-    folded = user_input.casefold()
     phrase_matches = [cap.id for cap in CAPABILITIES.values() if _capability_text_matches(folded, cap.triggers)]
+    if explicit_opencode and "coding" not in phrase_matches:
+        phrase_matches.append("coding")
     if phrase_matches:
         return phrase_matches
     return [cap_id for cap_id, terms in _CAPABILITY_KEYWORDS.items() if _capability_text_matches(folded, terms)]

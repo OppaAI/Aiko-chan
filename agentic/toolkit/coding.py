@@ -68,7 +68,7 @@ _FORBIDDEN_SUBSTRINGS = (".env", "secret", "token", "private_key", ".pem", ".key
 _SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".cert"}
 
 
-def _atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> None:
+def _atomic_write_text(path: Path, content: str, *, mode: int | None = None, overwrite: bool = True) -> None:
     """Replace an already-confined path without following file aliases.
 
     A random staging file avoids collisions with user files such as a
@@ -85,7 +85,10 @@ def _atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> 
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if overwrite:
+            os.replace(temporary, path)
+        else:
+            os.link(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -106,12 +109,13 @@ def _confine(relative_path: str) -> Path:
     return path
 
 
-def _check_writable(path: Path, relative: str) -> str | None:
+def _check_writable(path: Path, relative: str, *, allow_patch: bool = False) -> str | None:
     """Return error string, or None when writable."""
     rel_low = relative.lower()
     if any(s in rel_low for s in _FORBIDDEN_SUBSTRINGS):
         return "refusing to touch secrets/credentials path"
-    if path.suffix.lower() not in _ALLOWED_CODE_SUFFIXES:
+    suffix = path.suffix.lower()
+    if suffix not in _ALLOWED_CODE_SUFFIXES and not (allow_patch and suffix == ".patch"):
         return f"unsupported file type: {path.suffix}"
     try:
         rel_parts = path.relative_to(REPO_ROOT).parts
@@ -672,6 +676,7 @@ def shell_run(command: str = "", cwd: str = "", timeout: int = SHELL_TIMEOUT) ->
     description=(
         "Run a coding task with OpenCode on the PC. Returns the final text, "
         "session ID, and an isolated worktree diff when worktree is true. "
+        "Set playground_path to draft one new code file or reviewable patch inside Playground. "
         "Approval required; use for larger tasks than Aiko's small-patch loop."
     ),
     graph=True,
@@ -686,6 +691,7 @@ def opencode_coder(
     model: str = "",
     worktree: bool = True,
     auto: bool = True,
+    playground_path: str = "",
 ) -> str:
     """Delegate a coding task to OpenCode on the PC.
 
@@ -697,6 +703,34 @@ def opencode_coder(
         prompt = (prompt or "").strip()
         if not prompt:
             return json_block("opencode_coder", {"ok": False, "error": "prompt required"})
+        draft_path = None
+        options = {}
+        if playground_path:
+            from cognition.memory.redaction import redact_text
+            from system.playground import playground_work_path
+
+            draft_path = playground_work_path(playground_path)
+            error = _check_writable(draft_path, playground_path, allow_patch=True)
+            if error:
+                raise ValueError(error)
+            if draft_path.exists():
+                raise ValueError("Choose a new Playground file. That path already exists.")
+            if redact_text(prompt) != prompt:
+                raise ValueError("Remove credentials from the coding request.")
+            kind = "a Git unified diff for review" if draft_path.suffix.lower() == ".patch" else "the complete file text"
+            prompt = (
+                "Inspect the source checkout with read-only tools. Do not edit files or run commands. "
+                f"Draft {kind} for {draft_path.name}. "
+                'Reply with only a JSON object with one string field named "content". '
+                "Do not use Markdown fences or include credentials. Keep content under 12000 characters.\n\n"
+                f"Task: {prompt}"
+            )
+            if len(prompt) > 20000:
+                raise ValueError("The Playground coding request is too long.")
+            workdir = os.getenv("AIKO_OPENCODE_SOURCE_DIR") or "/home/oppa-ai/Aiko-chan"
+            model = model or os.getenv("AIKO_OPENCODE_MODEL", "")
+            worktree, auto = True, False
+            options["agent"] = "plan"
         timeout = max(5, min(int(timeout or 300), 900))
         url = (os.getenv("AIKO_OPENCODE_URL") or "http://192.168.55.100:8793/coder").strip()
         token = (os.getenv("AIKO_OPENCODE_TOKEN") or "").strip()
@@ -716,6 +750,7 @@ def opencode_coder(
             "model": model or "",
             "worktree": bool(worktree),
             "auto": bool(auto),
+            **options,
         }
         req = urllib.request.Request(
             url,
@@ -731,6 +766,29 @@ def opencode_coder(
         result = json.loads(raw)
         if not isinstance(result, dict):
             result = {"ok": False, "error": "bridge returned a non-object"}
+        if draft_path is not None:
+            if result.get("ok") is not True:
+                raise ValueError(result.get("error") or "OpenCode could not draft the file.")
+            draft = json.loads(result.get("text") or "{}")
+            content = draft.get("content") if isinstance(draft, dict) else None
+            if not isinstance(content, str) or not content.strip() or len(content) > 12000:
+                raise ValueError("OpenCode did not return a valid file draft.")
+            if redact_text(content) != content:
+                raise ValueError("OpenCode's draft appears to contain credentials.")
+            if draft_path.suffix.lower() == ".patch":
+                if not content.startswith("diff --git "):
+                    raise ValueError("OpenCode did not return a Git patch.")
+                patch_check = subprocess.run(
+                    ["git", "apply", "--stat", "-"], cwd=REPO_ROOT, input=content,
+                    text=True, capture_output=True, timeout=5, check=False,
+                )
+                if patch_check.returncode:
+                    raise ValueError("OpenCode returned an incomplete or malformed Git patch.")
+            if playground_work_path(playground_path) != draft_path:
+                raise ValueError("The Playground destination changed during drafting.")
+            draft_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(draft_path, content, overwrite=False)
+            result = {"ok": True, "path": str(draft_path), "session_id": result.get("session_id")}
         result["bridge"] = "opencode-coder"
         return json_block("opencode_coder", result)
     except urllib.error.HTTPError as exc:

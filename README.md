@@ -216,7 +216,7 @@ uv run python main.py --clear-mem # wipe all memories and exit
 | `/correct <id> <fact>` | Replace a note and retain its history |
 | `/task <goal>` | Start a tracked tool task |
 | `/tasks [id]` | View recent tasks or inspect one task’s progress |
-| `/resume <id>` | Continue a paused task |
+| `/resume <id> [answer]` | Continue a paused task or answer Aiko’s question |
 | `/think <question>` | Higher-token reasoning turn; suppresses `🤔` scratchpad |
 | `/web <query>` | SearXNG search → grounded answer |
 | `/voice` | Toggle TTS on/off |
@@ -229,7 +229,25 @@ task can continue from recorded steps. Completed write tools stay disabled
 during that continuation. If an action was interrupted and its outcome is
 unknown, Aiko asks you to check the result first.
 
+If Aiko needs a detail, she asks one question and saves it under the task ID.
+Reply with `/resume <id> <answer>` to supply the detail and continue the same goal,
+including after a restart.
+
 ---
+
+## OpenCode drafts in Aiko-Playground
+
+Ask Aiko to use OpenCode and give her a new destination such as
+`work/greeting/main.py`. For a proposed change to Aiko-chan, use a destination
+ending in `.patch`, such as `work/greeting/voice-fix.patch`. Aiko requests
+approval, uses the PC bridge in plan mode with an isolated source worktree,
+and saves the resulting draft in the Playground. Review and test the draft
+before applying it to the live checkout.
+
+The bridge uses its configured model by default. Set `AIKO_OPENCODE_MODEL`
+to select a different `provider/model` for Playground drafts.
+`AIKO_OPENCODE_SOURCE_DIR` selects the source checkout on the PC and defaults
+to `/home/oppa-ai/Aiko-chan`.
 
 ## Project Structure
 

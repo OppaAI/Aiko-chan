@@ -111,6 +111,56 @@ def test_interactive_code_writes_still_require_approval(playground, monkeypatch)
     assert result.error_type == 'needs_approval'
 
 
+def test_opencode_drafts_to_a_new_playground_file(playground, monkeypatch):
+    monkeypatch.setenv("AIKO_OPENCODE_TOKEN", "test")
+    monkeypatch.setenv("AIKO_OPENCODE_MODEL", "pc/coding-model")
+    content = "print('Hello from Playground')\n"
+    response = Mock()
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.read.return_value = json.dumps({
+        "ok": True, "text": json.dumps({"content": content}), "session_id": "test-session",
+    }).encode()
+    bridge = Mock(return_value=response)
+    monkeypatch.setattr(coding.urllib.request, "urlopen", bridge)
+
+    relative = "work/greeting/main.py"
+    result = payload(coding.opencode_coder("Draft a greeting script", worktree=False, auto=True,
+                                         playground_path=relative))
+    assert result["ok"], result
+    assert (playground / relative).read_text() == content
+    request = json.loads(bridge.call_args.args[0].data)
+    assert request["agent"] == "plan"
+    assert request["worktree"] is True
+    assert request["auto"] is False
+    assert request["model"] == "pc/coding-model"
+    assert not payload(coding.opencode_coder("Replace it", playground_path=relative))["ok"]
+    assert not payload(coding.opencode_coder("Write here", playground_path="GOALS.md"))["ok"]
+    assert bridge.call_count == 1
+    patch = (
+        "diff --git a/aiko.py b/aiko.py\n--- a/aiko.py\n+++ b/aiko.py\n"
+        "@@ -1 +1 @@\n-print('Hello')\n+print('Welcome')\n"
+    )
+    response.read.return_value = json.dumps({
+        "ok": True, "text": json.dumps({"content": patch}), "session_id": "patch-session",
+    }).encode()
+    artifact = "work/greeting/welcome.patch"
+    result = payload(coding.opencode_coder("Propose a new greeting", playground_path=artifact))
+    assert result["ok"], result
+    assert (playground / artifact).read_text() == patch
+
+
+def test_playground_opencode_still_requires_approval(playground, monkeypatch):
+    monkeypatch.setattr(ag, "_persist_pending_approval", Mock())
+    dispatch = Mock()
+    monkeypatch.setattr(ag, "_dispatch_tool_impl", dispatch)
+    result = ag.execute_tool_with_policy("opencode_coder", {
+        "prompt": "Draft a greeting script", "playground_path": "work/greeting/main.py",
+    }, ag.TaskState(goal="build"), ctx=ag.AgentContext(user_id="test"), guards=[])
+    assert result.error_type == "needs_approval"
+    dispatch.assert_not_called()
+
+
 def test_sandbox_reports_script_failure_even_when_wrapper_exits_zero(playground):
     path = playground / 'work/g/fail.py'
     path.parent.mkdir(parents=True)

@@ -109,6 +109,7 @@
       "add unit tests for this file",
       "patch this issue in the repo",
       "review this diff for problems",
+      "use OpenCode to draft a patch in Aiko-Playground",
       "search the codebase for where this is defined",
       "implement this feature with tests",
       "why does this code hang, debug it",

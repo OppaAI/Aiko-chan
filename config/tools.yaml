@@ -2122,14 +2122,15 @@
     {
       "handler": "agentic.toolkit.coding:opencode_coder",
       "name": "opencode_coder",
-      "description": "Run a coding task with OpenCode on the PC (APPROVAL REQUIRED).",
+      "description": "Run an approved coding task with OpenCode on the PC. To create code in Aiko-Playground or propose an improvement to Aiko's own source, set playground_path.",
       "props": {
         "prompt": {"type": "string", "description": "Coding task for OpenCode"},
         "workdir": {"type": "string", "description": "Absolute workspace path (default /home/oppa-ai/AGi)"},
         "timeout": {"type": "integer", "description": "Seconds, 5-900 (default 300)"},
         "model": {"type": "string", "description": "Optional OpenCode model override"},
         "worktree": {"type": "boolean", "description": "Use an isolated git worktree (default true)"},
-        "auto": {"type": "boolean", "description": "Let OpenCode approve its own permissions (default true)"}
+        "auto": {"type": "boolean", "description": "Let OpenCode approve its own permissions (default true for regular coding)"},
+        "playground_path": {"type": "string", "description": "New output file under work/<goal>/ in Aiko-Playground. Use a .patch file for changes to Aiko's own source. Uses OpenCode plan mode against an isolated source worktree."}
       },
       "required": ["prompt"],
       "domain": "coding",

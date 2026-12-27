@@ -1646,7 +1646,7 @@ def run_session(ui, args) -> None:
                         '/correct <id> <fact>     — replace a note and retain its history',
                         '/task <goal>             — work on a task with tools',
                         '/tasks                   — check recent task progress',
-                        '/resume <id>             — continue unfinished work',
+                        '/resume <id> [answer]    — continue unfinished work or answer Aiko',
                         '/think <question>        — deep reasoning (wider recall, recency filter, evidence tags, scaffold)',
                         '/web <query>             — web search',
                         '/voice                   — toggle TTS on/off',

@@ -181,7 +181,7 @@ def test_resume_removes_completed_writes_from_tools(monkeypatch, loop):
         run.before_write("save_note")
         run.record(ag.ToolResult(True, "save_note", {}, '{"path":"notes/a.md"}'), write=True)
     def model(owner, messages, tools, callback):
-        assert not tools
+        assert [tool["function"]["name"] for tool in tools] == ["ask_user"]
         assert "notes/a.md" in messages[0]["content"]
         return _message("I saved it in notes/a.md."), None
     monkeypatch.setattr(ag, "_stream_agent_message", model)
@@ -220,3 +220,89 @@ def test_tracked_readback_uses_verified_saved_path(monkeypatch, loop):
         assert "notes/picnic.md" in result
         assert run.status == "done"
     assert calls[-1] == ("read_workspace_file", {"relative_path": "notes/picnic.md"})
+
+
+def test_clarify_before_writing_and_resume_with_answer(monkeypatch, loop):
+    calls = [
+        ("save_note", '{"title":"Guess","content":"Guessed content"}'),
+        ("ask_user", '{"question":"What should the note say?"}'),
+    ]
+    monkeypatch.setattr(ag, "_stream_agent_message", lambda *a: (_message(calls=calls), None))
+    monkeypatch.setattr(ag, "execute_tool_with_policy", lambda *a, **kw: pytest.fail("write before clarification"))
+    with open_task("rowan", goal="Make a note") as run:
+        result = ag.run_agentic_chat(loop, run.request(), task_run=run)
+        tid = run.id
+        assert "What should the note say?" in result
+        assert run.status == "waiting for answer"
+    with pytest.raises(TaskUnavailable, match="What should the note say"):
+        with open_task("rowan", resume=tid):
+            pytest.fail("resumed without answering")
+    assert "What should the note say?" in task_overview("rowan", tid)
+    with open_task("rowan", resume=tid, answer="Pack three clean mugs.") as run:
+        assert run.goal == "Make a note"
+        assert "Pack three clean mugs." in run.request()
+        assert "What should the note say?" in run.request()
+        assert not run.steps
+    with open_task("rowan", resume=tid) as run:
+        assert "Pack three clean mugs." in run.request()
+
+
+def test_questions_for_explicit_ask_first_and_title_only_notes():
+    from agentic.tasks import first_question
+    assert first_question("Save a note titled Morning.")
+    assert first_question("Save a note titled Morning. Ask me for the exact text before creating the note.")
+    assert not first_question("Save a note titled Morning with the text: Coffee.")
+    assert not first_question("Save a note titled Morning with the text Coffee.")
+
+
+def test_resume_without_id_requires_one_unfinished_task():
+    with pytest.raises(TaskUnavailable, match="don’t have an unfinished task"):
+        with open_task("rowan", resume=""):
+            pytest.fail("nothing to resume")
+    with open_task("rowan", goal="Draft a note") as run:
+        task_id = run.id
+    with open_task("rowan", resume="") as run:
+        assert run.id == task_id
+        assert run.resumed
+    with open_task("rowan", goal="Review a report"):
+        pass
+    with pytest.raises(TaskUnavailable, match="several unfinished tasks"):
+        with open_task("rowan", resume=""):
+            pytest.fail("ambiguous task silently selected")
+
+
+def test_resume_saves_the_supplied_note_text_verbatim(monkeypatch, loop, tmp_path):
+    from agentic.tasks import first_question
+    from agentic.toolkit.plan import save_note
+
+    goal = 'Save a note titled "Morning checklist". Ask me for the exact text before creating the note.'
+    answer = "Pack three clean mugs.\n\n  Leave two here."
+    with open_task("rowan", goal=goal) as run:
+        run.ask(first_question(goal))
+        task_id = run.id
+    assert not list((tmp_path / "work").rglob("*.md"))
+
+    saved_paths = []
+
+    def model(owner, messages, tools, callback):
+        if saved_paths:
+            return _message(f"I saved the note at {saved_paths[0]}."), None
+        return _message(calls=[("save_note", '{"title":"Guess","content":"Rewritten text","folder":"wrong"}')]), None
+
+    monkeypatch.setattr(ag, "_stream_agent_message", model)
+
+    def dispatch(name, args, state, **kwargs):
+        assert name == "save_note"
+        assert args == {"title": "Morning checklist", "content": answer}
+        result = ag.ToolResult(True, name, args, save_note(**args))
+        saved_paths.append(json.loads(result.content.split("\n", 1)[1])["path"])
+        state.record(result)
+        return result
+
+    monkeypatch.setattr(ag, "execute_tool_with_policy", dispatch)
+    with open_task("rowan", resume=task_id, answer=answer) as run:
+        ag.run_agentic_chat(loop, run.request(), task_run=run)
+        assert run.status == "done"
+        saved = list((tmp_path / "work" / "notes").glob("*.md"))
+        assert len(saved) == 1
+        assert saved[0].read_text(encoding="utf-8") == answer

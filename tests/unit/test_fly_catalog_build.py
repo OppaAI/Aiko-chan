@@ -37,8 +37,9 @@ def test_mini_catalog_roundtrip_and_tamper_rejected(tmp_path):
 
 
 @pytest.mark.integration
+@pytest.mark.perf
 def test_real_catalog_if_present():
-    """Opt-in: AIKO_FLY_CATALOG_PATH=... run explicitly, never by default."""
+    """Opt in with --run-live. Decoding the full JSON requires several GiB."""
     import os
     path = (os.getenv("AIKO_FLY_CATALOG_PATH", "") or "").strip()
     if not path:

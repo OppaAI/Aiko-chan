@@ -19,7 +19,7 @@ def config_root(tmp_path, monkeypatch):
     monkeypatch.setattr(config, '_MANAGED_ENV', {})
     monkeypatch.delenv('SOME_KEY', raising=False)
     monkeypatch.delenv('USER_SPACE_ROOT', raising=False)
-    monkeypatch.delenv('ENV_AGE_PATH', raising=False)
+    monkeypatch.setenv('ENV_AGE_PATH', str(tmp_path / 'absent.age'))
     monkeypatch.setenv('AGE_KEY', str(tmp_path / 'missing-key'))
     (root / 'config' / 'index.yaml').write_text('configs: [a.yaml, b.yaml]')
     return config, root
@@ -235,6 +235,7 @@ def test_old_display_name_owner_sessions_are_not_restored(tmp_path, monkeypatch)
 
 def test_decrypt_failure_does_not_publish_yaml_environment(tmp_path, monkeypatch):
     config, root = config_root(tmp_path, monkeypatch)
+    monkeypatch.delenv('ENV_AGE_PATH')
     state = tmp_path / 'state'
     state.mkdir()
     (state / '.env.age').write_text('dummy ciphertext')

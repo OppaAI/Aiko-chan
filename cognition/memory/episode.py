@@ -54,7 +54,7 @@ try:
 except Exception:
     _brain_trace = None
 from cognition import reason
-from cognition.memory.vecstore import HarrierEmbedder, initialize_store_db
+from cognition.memory.vecstore import HarrierEmbedder, initialize_store_db, memory_fts_query, memory_similarities
 from cognition.memory.vecstore import KNN_MATCH_K_MIN, KNN_MATCH_OVERSCAN, _QUERY_INSTRUCT
 
 # ── inlined from lifecycle.py (dream-pass tunables, previously separate) ───
@@ -86,6 +86,7 @@ _FILLER_WORDS = (
 _GREETING_PHRASES = (
     "how are you", "how are you doing", "hows it going", "how's it going",
     "how are things", "how you doing", "whats up", "what's up",
+    "how are you feeling", "how are you feeling today",
 )
 _name_alt = re.escape(AI_NAME) if AI_NAME else ""
 _TRIVIAL_PHRASES = sorted(_FILLER_WORDS + _GREETING_PHRASES, key=len, reverse=True)
@@ -99,16 +100,19 @@ def _is_trivial_input(text: str) -> bool:
     for clause in clauses:
         if _name_alt and re.fullmatch(_name_alt, clause, re.IGNORECASE):
             continue
-        if re.fullmatch(_trivial_alt, clause, re.IGNORECASE):
+        if re.fullmatch(_trivial_alt, clause, re.IGNORECASE) or all(
+            word in _FILLER_WORDS for word in clause.split()
+        ):
             continue
-        if len(clause.split()) == 1 and len(clause) <= 2:
+        if len(clause.split()) == 1 and clause.isascii() and len(clause) <= 2:
             continue
         return False
     return True
 
 _BROAD_RECALL_RE = re.compile(
-    r"\b(what|anything|things|facts|memories?|remember|recall)\b.*\b(about me|about oppa|you remember|past|before)\b"
-    r"|\b(remember|recall)\b.*\b(me|oppa)\b",
+    r"^(?:aiko[,\s]+)?(?:what (?:do |can |else do )?you (?:remember|recall|know)"
+    r"(?: about (?:me|oppa(?:ai)?|our past))?|(?:do you )?(?:remember|recall) (?:me|oppa(?:ai)?)"
+    r"|(?:tell me )?(?:anything|things|facts|memories) about (?:me|oppa(?:ai)?))[\s.!?]*$",
     re.IGNORECASE,
 )
 
@@ -1027,11 +1031,14 @@ class EpisodicStore:
                 storage_id, trace = item
                 vec = list(self._embedder.embed([trace]))[0]
                 blob = _pack_vector(vec)
-                with self._lock:
+                # Roll back both writes together on failure while still
+                # holding the store lock.
+                with self._lock, self._conn:
                     # The episode may have been cleared (EpisodicStore.clear_user)
                     # while we were embedding — don't orphan a vec row for it.
                     still_there = self._conn.execute(
-                        "SELECT 1 FROM emc_storage WHERE id = ?", (storage_id,)
+                        "SELECT 1 FROM emc_storage WHERE id = ? AND trace = ? AND encoding IS NULL",
+                        (storage_id, trace),
                     ).fetchone()
                     if still_there is None:
                         continue
@@ -1044,6 +1051,8 @@ class EpisodicStore:
                         (storage_id, blob),
                     )
                     self._conn.commit()
+                    with self._recall_cache_lock:
+                        self._recall_cache.clear()
             except Exception as e:
                 log.debug("EMC background embed skipped: %s", e)
             finally:
@@ -1166,6 +1175,12 @@ class EpisodicStore:
             if cached:
                 self._recall_cache.pop(cache_key, None)
 
+        with self._lock:
+            if not self._conn.execute(
+                "SELECT 1 FROM emc_storage WHERE user_id = ? LIMIT 1", (uid,),
+            ).fetchone():
+                return []
+
         vector = None
         embed_err: Exception | None = None
         try:
@@ -1184,7 +1199,7 @@ class EpisodicStore:
             embed_err = e
             log.debug("EMC search embed failed: %s", e)
 
-        fts_query = _sanitize_fts_query(q)
+        fts_query = memory_fts_query(q)
 
         with self._lock:
             rank_knn: dict[int, int] = {}
@@ -1209,7 +1224,7 @@ class EpisodicStore:
                         """,
                         (vec_blob, k, uid, EMC_KNN_LIMIT),
                     ).fetchall()
-                    rank_knn = {int(r[0]): i + 1 for i, r in enumerate(knn_rows)}
+                    rank_knn = {eid: i + 1 for i, eid in enumerate(memory_similarities(knn_rows))}
                 except Exception as e:
                     knn_err = e
                     log.debug("EMC KNN failed: %s", e)
@@ -1254,7 +1269,9 @@ class EpisodicStore:
                     s += 1.0 / (EMC_RRF_K + rank_fts[eid])
                 scores[eid] = s
 
-            ordered = sorted(scores.keys(), key=lambda i: scores[i], reverse=True)[:top_k]
+            # Apply time decay before taking the final top-k. A newer, durable
+            # match just below the raw RRF cutoff can still win.
+            ordered = sorted(scores, key=lambda i: (scores[i], i), reverse=True)
             if not ordered:
                 return []
 
@@ -1290,7 +1307,7 @@ class EpisodicStore:
                 f = decay_factor(row[1], recalls, salience)
                 decayed[eid] = f
                 scores[eid] = scores.get(eid, 0.0) * f
-            ordered = sorted(ordered, key=lambda i: scores.get(i, 0.0), reverse=True)
+            ordered = sorted(ordered, key=lambda i: scores.get(i, 0.0), reverse=True)[:top_k]
 
             results: list[dict] = []
             for eid in ordered:
@@ -1303,6 +1320,10 @@ class EpisodicStore:
                         entities = json.loads(row[7])
                     except Exception:
                         entities = None
+                try:
+                    cognitive_state = json.loads(row[11]) if row[11] else None
+                except (TypeError, ValueError):
+                    cognitive_state = None
                 results.append({
                     "id": int(row[0]),
                     "timestamp": row[1],
@@ -1316,7 +1337,7 @@ class EpisodicStore:
                     "source": row[8],
                     "session_id": row[9],
                     "recall_count": int(row[10] or 0),
-                    "cognitive_state": json.loads(row[11]) if row[11] else None,
+                    "cognitive_state": cognitive_state,
                     "_recall_score": scores.get(eid, 0.0),
                     "_decay_factor": decayed.get(eid, 1.0),
                     "_emc": True,
@@ -1388,34 +1409,14 @@ class EpisodicStore:
             episodes = diversify(episodes, user_id=user_id if user_id is not None else self._user_id)
         except Exception:
             pass
-        budget = EMC_CONTEXT_CHARS if max_chars is None else max(40, int(max_chars))
-        lines = [
-            "<episodic_context>",
-            "Past conversation moments (what happened), not durable facts. "
-            "Use silently for continuity. Never quote this block or claim total recall.",
-            "",
-        ]
-        kept = False
-        for ep in episodes:
-            trace = (ep.get("trace") or ep.get("memory") or "").strip()
-            if not trace:
-                continue
-            kept = True
-            if len(trace) > EMC_CONTEXT_EPISODE_CHARS:
-                trace = trace[:EMC_CONTEXT_EPISODE_CHARS].rstrip() + "…"
-            when = ep.get("date") or (ep.get("timestamp") or "")[:10] or ""
-            if when:
-                lines.append(f"  - [{when}] {trace}")
-            else:
-                lines.append(f"  - {trace}")
-        if not kept:
-            return None
-        lines.append("</episodic_context>")
-        block = "\n".join(lines)
-        closing_tag = "\n</episodic_context>"
-        if len(block) > budget:
-            block = block[:budget - len(closing_tag)].rstrip() + closing_tag
-        return block
+        from cognition.memory.narrative import render_records
+        budget = EMC_CONTEXT_CHARS if max_chars is None else min(EMC_CONTEXT_CHARS, int(max_chars))
+        records = [(ep.get("date") or (ep.get("timestamp") or "")[:10],
+                    ep.get("trace") or ep.get("memory") or "") for ep in episodes]
+        return render_records(
+            "episodic_context", "Past conversations for continuity only. Current corrections take priority.",
+            records, budget=budget, item_chars=EMC_CONTEXT_EPISODE_CHARS,
+        ) or None
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
@@ -1551,7 +1552,7 @@ class EpisodicMemory:
         except Exception as e:
             log.debug("queue_episode skipped: %s", e)
 
-    def format_for_context(self, query: str, query_vector=None) -> str | None:
+    def format_for_context(self, query: str, query_vector=None, *, user_id=None, max_chars=None) -> str | None:
         """Render the <episodic_context> block for the current query, or None.
 
         Returns None when EMC is disabled, recall is disabled, the query is
@@ -1561,16 +1562,17 @@ class EpisodicMemory:
         """
         if not EMC_ENABLED or not EMC_RECALL_ENABLED or EMC_RECALL_LIMIT <= 0:
             return None
-        if not (query or "").strip():
+        if not query or _is_trivial_input(query) or (max_chars is not None and max_chars < 80):
             return None
-        store = self.get_store()
+        uid = user_id or self._memorize.get_user_id()
+        store = self.get_store(uid)
         if store is None:
             return None
         try:
             hits = store.search(
                 query,
                 limit=EMC_RECALL_LIMIT,
-                user_id=self._memorize.get_user_id(),
+                user_id=uid,
                 query_vector=query_vector,
             )
         except Exception as e:
@@ -1578,7 +1580,7 @@ class EpisodicMemory:
             return None
         if not hits:
             return None
-        return store.format_for_context(hits, user_id=self._memorize.get_user_id())
+        return store.format_for_context(hits, user_id=uid, max_chars=max_chars)
 
     def close_all(self) -> None:
         """Flush + close every cached store. Called from AikoMemorize.switch_user."""

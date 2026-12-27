@@ -48,8 +48,10 @@ def retrieve_context(query: str = "", stores: str = "memory,knowledge", limit: i
     try:
         if "memory" in wanted:
             from cognition.memory.memorize import AikoMemorize
+            from contextlib import closing
             try:
-                hits = AikoMemorize().search(query, user_id=uid, limit=limit) or []
+                with closing(AikoMemorize()) as memory:
+                    hits = memory.search(query, user_id=uid, limit=limit) or []
             except Exception as e:
                 log.warning("retrieve_context memory failed: %s", e)
                 hits = []

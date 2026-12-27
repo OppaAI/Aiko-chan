@@ -506,7 +506,8 @@ class GraspBuffer:
         for t in targets:
             t.recall_count += 1
 
-    def get_context_block(self, *, max_tokens: int | None = None, touch: bool = True) -> str:
+    def get_context_block(self, *, max_tokens: int | None = None, touch: bool = True,
+                          recent_inputs: tuple[str, ...] = ()) -> str:
         if not self._slots:
             return ""
         lines: list[str] = []
@@ -514,8 +515,8 @@ class GraspBuffer:
         limit = max_tokens if max_tokens is not None else 0
         included: list[GraspTurn] = []
         for t in self._slots:
-            if limit and used + t.tokens > limit:
-                break
+            if t.user in recent_inputs or (limit and used + t.tokens > limit):
+                continue
             lines.append(t.text())
             used += t.tokens
             included.append(t)
@@ -757,10 +758,6 @@ def record_turn(
             user_ts=user_ts if user_ts is not None else time.time(),
             assistant_ts=assistant_ts if assistant_ts is not None else time.time(),
         )
-        try:
-            buf.get_context_block(touch=True)
-        except Exception:
-            pass
         _publish_unlocked(identity=ident)
         if _BRAIN_TRACE_OK and _brain_trace and _brain_trace.TRACE_ENABLED:
             _brain_trace.record_step(
@@ -869,7 +866,8 @@ def publish_health(identity: str | None = None) -> dict[str, Any]:
     }
 
 
-def get_context_block(*, max_tokens: int | None = 1200, touch: bool = True, identity: str | None = None) -> str:
+def get_context_block(*, max_tokens: int | None = 1200, touch: bool = True, identity: str | None = None,
+                      recent_inputs: tuple[str, ...] = ()) -> str:
     """Return the scored WM block for injection into the LLM system prompt.
 
     Empty string when disabled or buffer is empty. touch=True bumps recall_count
@@ -881,10 +879,8 @@ def get_context_block(*, max_tokens: int | None = 1200, touch: bool = True, iden
         ident = _resolve_identity(identity)
         buf = get_live_buffer(identity=ident)
         with _lock:
-            block = buf.get_context_block(max_tokens=max_tokens, touch=touch)
-            if block:
-                _publish_unlocked(identity=ident)
-            return block or ""
+            # The next write publishes the new counters. Avoid disk I/O during recall.
+            return buf.get_context_block(max_tokens=max_tokens, touch=touch, recent_inputs=recent_inputs)
     except Exception:
         return ""
 

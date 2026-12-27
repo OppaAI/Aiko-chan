@@ -16,11 +16,14 @@ All file operations respect the per-user workspace isolation.
 
 from __future__ import annotations
 
+import re
 import textwrap
 from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
 
 from system.bioclock import local_now
-from agentic.toolkit.common import MAX_READ_CHARS, MAX_WRITE_CHARS, json_block, notes_dir, now_stamp, safe_path, slugify
+from agentic.toolkit.common import MAX_READ_CHARS, MAX_WRITE_CHARS, json_block, now_stamp, safe_path, slugify, workspace_root
 from agentic.registry import TOOLS, tool
 
 
@@ -50,7 +53,9 @@ def make_plan(goal: str, constraints: str = "", max_steps: int = 8) -> str:
 def create_checklist(title: str, items: list[str] | str) -> str:
     """Build a markdown checklist from a list or newline-separated string."""
     if isinstance(items, str):
-        item_list = [line.strip(" -\t") for line in items.splitlines() if line.strip()]
+        parts = items.splitlines() if "\n" in items else re.split(r"[,;]", items)
+        item_list = [re.sub(r"^\s*(?:[-*]\s*|\d+\.\s*|\[[ xX]\]\s*)+", "", part).strip()
+                     for part in parts if part.strip()]
     else:
         item_list = [str(item).strip() for item in items if str(item).strip()]
     if not item_list:
@@ -63,12 +68,18 @@ def create_checklist(title: str, items: list[str] | str) -> str:
 @tool(TOOLS["save_note"])
 def save_note(title: str, content: str, folder: str = "notes") -> str:
     """Save a note, plan, draft, or task artifact under WORKSPACE_ROOT."""
-    base = notes_dir() if folder == "notes" else safe_path(folder)
+    base = safe_path(folder)
     base.mkdir(parents=True, exist_ok=True)
     filename = f"{local_now().strftime('%Y%m%d-%H%M%S')}-{slugify(title)}.md"
     path = base / filename
     body = content[:MAX_WRITE_CHARS]
-    path.write_text(body, encoding="utf-8")
+    try:
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(body)
+    except FileExistsError:
+        path = path.with_name(f"{path.stem}-{uuid4().hex[:8]}{path.suffix}")
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(body)
     return json_block("note saved", {"path": str(path), "chars": len(body)})
 
 
@@ -76,10 +87,15 @@ def save_note(title: str, content: str, folder: str = "notes") -> str:
 def read_workspace_file(relative_path: str, max_chars: int = MAX_READ_CHARS) -> str:
     """Read a text file from WORKSPACE_ROOT for continuation or review."""
     try:
+        supplied = Path(relative_path)
+        root = workspace_root()
+        if supplied.is_absolute() and supplied.is_relative_to(root):
+            relative_path = str(supplied.relative_to(root))
         path = safe_path(relative_path)
         if not path.exists() or not path.is_file():
             return f"[read failed: file not found: {relative_path}]"
-        return path.read_text(encoding="utf-8", errors="replace")[:max_chars]
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            return stream.read(max(0, min(int(max_chars), MAX_READ_CHARS)))
     except Exception as e:
         return f"[read failed: {e}]"
 

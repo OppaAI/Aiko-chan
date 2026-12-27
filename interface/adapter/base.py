@@ -55,7 +55,7 @@ class ConversationSession:
             # Bare marker: agentic step pulse. Payload marker: inner-thoughts
             # side channel for the WebUI thinking box — never reply text.
             return
-        if stripped.startswith("__TOOL__:") or stripped.startswith("__SEARCHING__:"):
+        if stripped.startswith(("__TOOL__:", "__SEARCHING__:", "__STATUS__:")):
             return
         with self._lock:
             self._buffer.append(token)
@@ -70,7 +70,18 @@ class ConversationSession:
         user_token = set_current_user_id(self.platform_user_id)
         name_token = set_current_display_name(self.display_name)
         try:
-            response = self._think.route(self._last_input, token_callback=self._token_callback)
+            # Adapters share the interactive model, history and SQLite handles.
+            # A context variable alone does not switch the bound database.
+            from system.turngate import busy_gate
+            with busy_gate(owner="adapter-turn") as acquired:
+                if not acquired:
+                    raise RuntimeError("Aiko is busy. Please try again.")
+                uid = self.platform_user_id
+                if self._memorize is not None and self._memorize.get_user_id() != uid:
+                    if not self._memorize.switch_user(uid):
+                        raise RuntimeError("Could not open your memory store.")
+                    self._think.reset_context()
+                response = self._think.route(self._last_input, token_callback=self._token_callback)
             self._result = response.strip()
             self._on_response(self.conversation_id, self._result)
         except Exception as exc:

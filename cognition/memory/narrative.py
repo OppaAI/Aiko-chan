@@ -13,6 +13,7 @@ produce secondary context blocks for the prompt:
 from __future__ import annotations
 
 import html
+from datetime import datetime, timezone
 from typing import Any
 
 from system.config import env_bool, env_int
@@ -31,6 +32,44 @@ def _text(row: dict[str, Any] | Any) -> str:
     if isinstance(row, dict):
         return (row.get("memory") or row.get("text") or "").strip()
     return (getattr(row, "memory", None) or getattr(row, "text", None) or "").strip()
+
+
+def recorded_day(timestamp: str | None, now: datetime) -> str:
+    """Label a stored UTC instant by the user's local calendar day."""
+    if not timestamp:
+        return ""
+    try:
+        instant = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+        day = instant.astimezone(now.tzinfo).date()
+    except (AttributeError, ValueError, OverflowError):
+        return ""
+    return {0: "today", 1: "yesterday"}.get((now.date() - day).days, day.isoformat())
+
+
+def render_records(tag: str, intro: str, records: list[tuple[str, str]], *, budget: int, item_chars: int) -> str:
+    """Fit complete quoted records and their enclosing tags into a character budget."""
+    lines = [f"<{tag}>", intro]
+    closing = f"</{tag}>"
+    remaining = budget - len("\n".join(lines)) - len(closing) - 1
+    for label, text in records:
+        clean = html.escape(" ".join(text.split()), quote=False)
+        if not clean:
+            continue
+        prefix = f"  - [{html.escape(label)}] " if label else "  - "
+        available = remaining - len(prefix) - 1
+        cap = min(item_chars, available)
+        if cap <= 0:
+            break
+        if len(clean) > cap:
+            # Do not cut a second fact in half to fill the last few bytes.
+            if available < item_chars and (len(lines) > 2 or available < 32):
+                continue
+            clean = clean[:cap - 1].rstrip() + "…"
+        lines.append(prefix + clean)
+        remaining -= len(lines[-1]) + 1
+    return "\n".join([*lines, closing]) if len(lines) > 2 else ""
 
 
 def format_supersession_narrative(

@@ -166,7 +166,9 @@ class FlyMB:
             )
             setattr(self, name, (indptr, indices, data, pre_rep))
         # Plastic overlay on KC->MBON (the learned association layer).
-        _, kc_mbon_idx, kc_mbon_dat = self._kcm
+        ind, _, kc_mbon_dat = self._kcm
+        self._kcm_pre = np.repeat(np.arange(self.n_kc, dtype=np.int32), np.diff(ind))
+        self._apl_mean = _csrmatvec_vec(*self._akc, np.ones(4), self.n_kc).mean()
         self._plastic = np.zeros_like(kc_mbon_dat)
         self._plastic_lock = threading.RLock()
 
@@ -202,8 +204,7 @@ class FlyMB:
         drive_in = np.maximum(self._sensory.T @ f, 0.0)
         kc = _csrmatvec_vec(*self._ikc, drive_in, self.n_kc)
         # APL/DPM global divisive inhibition keeps activity sparse and bounded.
-        apl = _csrmatvec_vec(*self._akc, np.ones(4), self.n_kc)
-        kc = kc / (1.0 + self.apl_gain * (apl.mean() + kc.mean()))
+        kc = kc / (1.0 + self.apl_gain * (self._apl_mean + kc.mean()))
         k = max(1, int(round(self.n_kc * self.kc_sparsity)))
         if k < self.n_kc:
             thr = np.partition(kc, -k)[-k]
@@ -221,11 +222,9 @@ class FlyMB:
         """Opponent (approach, avoid) MBON sums for an active KC pattern."""
         ind, idx, dat = self._kcm
         w = np.clip(dat + self._plastic, 0.0, None)
-        mbon = np.zeros(self.n_mbon)
-        for i in range(len(ind) - 1):
-            s, e = ind[i], ind[i + 1]
-            if e > s and kc[i] != 0.0:
-                mbon[idx[s:e]] += kc[i] * w[s:e]
+        # The source indices never change. Reuse the same NumPy scatter
+        # reduction as the other pathways, retaining the learned weights.
+        mbon = _csrmatvec_vec(ind, idx, w, self._kcm_pre, kc, self.n_mbon)
         # One recurrent MBON<->MBON step (real feedback weights).
         mbon = np.maximum(mbon + self.rec_gain * _csrmatvec_vec(*self._mm, mbon, self.n_mbon), 0.0)
         approach = float(mbon[self.mbon_sign > 0].sum())

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -21,9 +22,12 @@ from urllib.request import Request, urlopen
 
 log = _logging.getLogger("aiko.needle")
 
-DEFAULT_NEEDLE_WEIGHTS = "/home/oppa-ai/Aiko-chan/models/needle3.cact"
-DEFAULT_NEEDLE_WORKER = "/home/oppa-ai/Aiko-chan/agentic/needle_worker.py"
-_LOCAL_NEEDLE_CLIENTS: dict[tuple[str, str, str], "LocalNeedleClient"] = {}
+_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_NEEDLE_WEIGHTS = str(_ROOT / "models" / "needle3.cact")
+DEFAULT_NEEDLE_WORKER = str(Path(__file__).with_name("needle_worker.py"))
+_LOCAL_NEEDLE_CLIENTS: dict[tuple, "LocalNeedleClient"] = {}
+_CLIENT_LOCK = threading.Lock()
+
 
 class NeedleError(RuntimeError):
     """Needle returned an unusable response or its local service was unavailable."""
@@ -99,12 +103,16 @@ class NeedleClient:
             raise NeedleError(str(raw.get("error") or raw.get("error_code") or "Needle reported failure"))
 
         confidence_value = raw.get("confidence")
+        if confidence_value is not None and type(confidence_value) not in (int, float):
+            raise NeedleError("Needle confidence must be numeric")
         try:
             confidence = float(confidence_value) if isinstance(confidence_value, (int, float)) else None
         except OverflowError as exc:
             raise NeedleError("Needle confidence must be finite") from exc
         if confidence is not None and not math.isfinite(confidence):
             raise NeedleError("Needle confidence must be finite")
+        if confidence is not None and not 0 <= confidence <= 1:
+            raise NeedleError("Needle confidence outside [0, 1]")
         if confidence is None:
             # Needle 3 reports confidence as None for tuned (.cact) weights —
             # the confidence head is not updated by fine-tuning, so gating is
@@ -116,7 +124,10 @@ class NeedleClient:
             )
 
         calls: list[NeedleCall] = []
-        for item in raw.get("function_calls", []) or []:
+        proposed = raw.get("function_calls")
+        if proposed is not None and not isinstance(proposed, list):
+            raise NeedleError("Needle function calls must be a list")
+        for item in proposed or []:
             if not isinstance(item, dict) or not isinstance(item.get("name"), str):
                 raise NeedleError("Needle returned an invalid function call")
             if item["name"] not in allowed_names:
@@ -159,7 +170,7 @@ class LocalNeedleClient(NeedleClient):
         worker_script: str | None = None,
     ) -> None:
         super().__init__(base_url, timeout=timeout, confidence_threshold=confidence_threshold)
-        self.weights = weights or DEFAULT_NEEDLE_WEIGHTS
+        self.weights = str(_ROOT / Path(weights or DEFAULT_NEEDLE_WEIGHTS).expanduser())
         self.worker_script = worker_script or DEFAULT_NEEDLE_WORKER
         self._proc: subprocess.Popen[str] | None = None
         self._queue: queue.Queue[str] = queue.Queue()
@@ -180,20 +191,27 @@ class LocalNeedleClient(NeedleClient):
         )
         self._queue = queue.Queue()
         self._stderr_lines = []
-        threading.Thread(target=self._read_stdout, daemon=True).start()
-        threading.Thread(target=self._read_stderr, daemon=True).start()
+        # Reader threads must only touch the streams and queue they
+        # started with. A late EOF must never poison a new process.
+        threading.Thread(target=self._read_stdout, args=(self._proc.stdout, self._queue), daemon=True).start()
+        threading.Thread(target=self._read_stderr, args=(self._proc.stderr, self._stderr_lines), daemon=True).start()
 
-    def _read_stdout(self) -> None:
-        assert self._proc is not None and self._proc.stdout is not None
-        for line in self._proc.stdout:
-            self._queue.put(line)
+    @staticmethod
+    def _read_stdout(stream, responses) -> None:
+        try:
+            with stream:
+                for line in stream:
+                    responses.put(line)
+        finally:
+            responses.put("")  # Wake waiters on EOF, even after a native crash.
 
-    def _read_stderr(self) -> None:
-        assert self._proc is not None and self._proc.stderr is not None
-        for line in self._proc.stderr:
-            self._stderr_lines.append(line.rstrip())
-            if len(self._stderr_lines) > 100:
-                del self._stderr_lines[0]
+    @staticmethod
+    def _read_stderr(stream, errors) -> None:
+        with stream:
+            for line in stream:
+                errors.append(line.rstrip()[:500])
+                if len(errors) > 100:
+                    del errors[0]
 
     def _stop_process(self) -> None:
         proc = self._proc
@@ -211,6 +229,7 @@ class LocalNeedleClient(NeedleClient):
         except Exception:
             try:
                 proc.kill()
+                proc.wait(timeout=2)
             except Exception:
                 pass
 
@@ -232,15 +251,19 @@ class LocalNeedleClient(NeedleClient):
         except json.JSONDecodeError as exc:
             self._stop_process()
             raise NeedleError(f"invalid Needle worker response: {exc}") from exc
-        if not msg.get("ok"):
+        if not isinstance(msg, dict) or ("response" not in msg and msg.get("ok")):
+            self._stop_process()
+            raise NeedleError("Unexpected Needle worker reply")
+        if msg.get("ok") is not True:
             raise NeedleError(str(msg.get("error") or "Needle worker failed"))
         return msg["response"]
 
     def complete(self, prompt: str, tools: list[dict[str, Any]]) -> NeedleResponse:
         with self._lock:
-            self._ensure_worker()
-            if self._proc is not None and self._proc.poll() is not None:
+            try:
                 self._ensure_worker()
+            except OSError as exc:
+                raise NeedleError(f"Needle worker failed to start: {exc}") from exc
             schemas = needle_tools(tools)
             payload = json.dumps(
                 {"prompt": prompt, "schemas": schemas},
@@ -270,27 +293,31 @@ def get_local_client(
         base_url,
         weights or DEFAULT_NEEDLE_WEIGHTS,
         worker_script or DEFAULT_NEEDLE_WORKER,
+        timeout, confidence_threshold,
     )
-    client = _LOCAL_NEEDLE_CLIENTS.get(key)
-    if client is None:
-        client = LocalNeedleClient(
-            base_url,
-            timeout=timeout,
-            confidence_threshold=confidence_threshold,
-            weights=weights,
-            worker_script=worker_script,
-        )
-        _LOCAL_NEEDLE_CLIENTS[key] = client
-    return client
+    with _CLIENT_LOCK:
+        client = _LOCAL_NEEDLE_CLIENTS.get(key)
+        if client is None:
+            client = LocalNeedleClient(
+                base_url,
+                timeout=timeout,
+                confidence_threshold=confidence_threshold,
+                weights=weights,
+                worker_script=worker_script,
+            )
+            _LOCAL_NEEDLE_CLIENTS[key] = client
+        return client
 
 
 def close_local_clients() -> None:
-    for client in list(_LOCAL_NEEDLE_CLIENTS.values()):
+    with _CLIENT_LOCK:
+        clients = list(_LOCAL_NEEDLE_CLIENTS.values())
+        _LOCAL_NEEDLE_CLIENTS.clear()
+    for client in clients:
         try:
             client.close()
         except Exception:
             pass
-    _LOCAL_NEEDLE_CLIENTS.clear()
 
 
 atexit.register(close_local_clients)

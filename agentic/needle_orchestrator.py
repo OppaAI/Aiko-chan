@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import contextvars
 import math
+import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -211,7 +212,7 @@ class NeedleOrchestrator:
             return NeedleWorkerResult(
                 worker.id,
                 worker.role,
-                response=client.complete(self._worker_prompt(worker, task), worker_tools),
+                response=client.complete(task if self.local else self._worker_prompt(worker, task), worker_tools),
             )
         except NeedleError as exc:
             return NeedleWorkerResult(worker.id, worker.role, error=str(exc))
@@ -236,6 +237,11 @@ class NeedleOrchestrator:
             pass
         cadence = _flycx_cadence(task)
         max_workers = 1 if cadence == "sequential" else len(self.workers)
+        if self.local:
+            try:
+                max_workers = min(max_workers, max(1, int(os.getenv("NEEDLE_LOCAL_PARALLEL", "2"))))
+            except ValueError:
+                max_workers = 1
         try:
             from cognition.fly_behavior import maintenance_level
             uid = None

@@ -28,8 +28,17 @@ _TEST_ROOT = (tempfile.TemporaryDirectory(prefix="aiko-pytest-")
 if _TEST_ROOT is not None:
     for key, suffix in {"WORKSPACE_ROOT": "workspace", "USER_SPACE_ROOT": "users",
                         "ENV_AGE_PATH": "no-secrets.age", "AIKO_LOG_DIR": "logs",
+                        "EMBED_CACHE_PATH": "embeddings",
+                        "GRASP_LIVE_STATE_PATH": "grasp/live.json",
+                        "GRASP_JOURNAL_DIR": "grasp/journal",
                         "AIKO_SESSION_FILE": "sessions.json"}.items():
         os.environ[key] = str(Path(_TEST_ROOT.name) / suffix)
+
+# The Jetson's local services are often live during a test run. Keep unit
+# verdicts and familiarity scores independent of their current model state.
+if not _LIVE:
+    os.environ.update(CCC_LAYA_BASE_URL="", CCC_SLM_BASE_URL="", PREF_SEMANTIC="0",
+                      AIKO_FLY_CATALOG_PATH="")
 
 
 def pytest_addoption(parser):

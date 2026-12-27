@@ -210,7 +210,8 @@ def record_preference(topic: str, direction: str, *, user_id: str | None = None)
     return out
 
 
-def preference_delta(text: str, *, user_id: str | None = None) -> float:
+def preference_delta(text: str, *, user_id: str | None = None, stored_vector: list[float] | None = None,
+                     preferences: list[dict] | None = None) -> float:
     """Score nudge: + for prefer-topic overlap, − for avoid-topic overlap.
 
     Literal substring hits keep full weight. Token-Jaccard (>=0.45) and
@@ -221,9 +222,11 @@ def preference_delta(text: str, *, user_id: str | None = None) -> float:
     if not low:
         return 0.0
     text_tokens: frozenset[str] | None = None
-    text_vec: list[float] | None | bool = False  # False = not attempted yet
+    # Recall supplies its stored document vector (or [] when unavailable).
+    # Never do a separate HTTP embedding for every candidate in a search.
+    text_vec: list[float] | None | bool = False if stored_vector is None else stored_vector
     delta = 0.0
-    for row in load_preferences(user_id):
+    for row in (load_preferences(user_id) if preferences is None else preferences):
         topic = str(row.get("topic") or "")
         topic_low = topic.lower()
         if len(topic_low) < 2:
@@ -246,10 +249,12 @@ def preference_delta(text: str, *, user_id: str | None = None) -> float:
         try:
             if text_vec is False:
                 text_vec = _cached_vec(low)
-            if text_vec is None:
+            if not text_vec:
                 continue
             topic_vec = row.get("vec")
             if not isinstance(topic_vec, list):
+                if stored_vector is not None:
+                    continue
                 topic_vec = _cached_vec(topic_low)
                 if topic_vec is None:
                     continue

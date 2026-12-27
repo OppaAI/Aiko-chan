@@ -1480,7 +1480,7 @@ MEMORY_STATIC_ANCHOR_WEIGHT = env_float("MEMORY_STATIC_ANCHOR_WEIGHT", 0.008)
 _IDENTITY_QUERY_RE = re.compile(
     r"\b(who am i|my name|about me|do you know me|remember me|"
     r"my (birthday|age|preferences?|likes?|location|email|name))\b"
-    r"|\bam i\b",
+    r"|\b(?:how old|where) am i\b",
     re.IGNORECASE,
 )
 _FIRST_PERSON_RE = re.compile(r"\b(i|me|my|mine|we|our|ours)\b", re.IGNORECASE)

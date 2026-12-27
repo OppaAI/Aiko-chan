@@ -61,7 +61,9 @@ AGENT_INCLUDE_EXPERIENCE_CONTEXT: "0"  # Experience is now used for offline play
 # tools; Aiko still validates, approves, and runs every call.
 AGENT_REACT_BACKEND: "needle_multi"  # openai | needle | needle_multi
 NEEDLE_LOCAL: "1"  # Use persistent Python worker processes instead of HTTP playground servers.
-NEEDLE_WEIGHTS: "/home/oppa-ai/Aiko-chan/models/needle3.cact"
+NEEDLE_LOCAL_PARALLEL: "2"  # Reserve CPU time for speech, attention, and the main model.
+NEEDLE_TELEMETRY: "0"
+NEEDLE_WEIGHTS: "models/needle3.cact"  # Relative to Aiko's project root.
 NEEDLE_BASE_URL: "local://research"  # Label for single-worker mode; multi-worker uses NEEDLE_WORKERS.
 NEEDLE_CONFIDENCE_THRESHOLD: "0.85"  # Below this, escalate the ReAct turn to the main LLM. Range 0.0-1.0.
 NEEDLE_TIMEOUT: "15"  # Seconds before a Needle request is treated as unavailable.

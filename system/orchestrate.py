@@ -1013,7 +1013,7 @@ def _match_voice_command(text: str) -> str | None:
     matches = difflib.get_close_matches(
         clean, _VOICE_COMMANDS.keys(), n=1, cutoff=0.75,
     )
-    if matches:
+    if matches and _VOICE_COMMANDS[matches[0]] not in {"/clear", "/reset", "/remember", "/memory"}:
         return _VOICE_COMMANDS[matches[0]]
     return None
 
@@ -1506,7 +1506,6 @@ def run_session(ui, args) -> None:
 
     # ── main loop ─────────────────────────────────────────────────────────────
 
-    last_turn: tuple[str, str] | None = None
     last_bound_uid: str | None = None
     try:
         while True:
@@ -1556,120 +1555,17 @@ def run_session(ui, args) -> None:
 
             # ── commands ──────────────────────────────────────────────────────────
 
-            if user_input.startswith('/'):
-                cmd = user_input.lower().strip()
+            cmd = user_input.strip().lower()
+            command = cmd.split(maxsplit=1)[0] if cmd else ""
+            routed_commands = {"/remember", "/memory", "/recall", "/correct", "/think", "/web",
+                               "/task", "/tasks", "/resume"}
+            if user_input.startswith('/') and command not in routed_commands and cmd not in {"/clear", "/reset"}:
 
                 if cmd in ('/quit', '/exit'):
                     ui.add_message('sys', 'Already leaving? ...Be safe out there.')
                     ui._draw()
                     time.sleep(0.8)
                     return
-
-                elif cmd == '/reset':
-                    think.reset_context()
-                    ui.add_message('sys', 'Short-term context cleared.')
-
-                elif cmd == '/memory':
-                    if memorize is None:
-                        ui.add_message('sys', 'Memory backend unavailable.')
-                    else:
-                        all_mem = memorize.get_all()
-                        if not all_mem:
-                            ui.add_message('sys', 'No memories stored yet.')
-                        else:
-                            ui.add_message('sys', f'{len(all_mem)} memories stored:')
-                            for i, m in enumerate(all_mem, 1):
-                                ui.add_message('sys',
-                                    f'  {i:02d}. {m.get("memory") or m.get("text") or m}')
-
-                elif cmd == '/clear':
-                    if memorize is None:
-                        ui.add_message('sys', 'Memory backend unavailable.')
-                    else:
-                        memorize.clear()
-                        ui.add_message('sys', 'All persistent memories cleared.')
-
-                elif cmd == '/remember':
-                    if last_turn is None:
-                        ui.add_message('sys', 'Nothing to remember yet — send a message first.')
-                    else:
-                        think.wait_for_memory()
-                        user_text, ai_text = last_turn
-                        msgs = [
-                            {"role": "user",      "content": user_text},
-                            {"role": "assistant", "content": ai_text},
-                        ]
-                        ok = memorize.pin(msgs)
-                        if ok:
-                            ui.add_message('sys', "Got it — I'll remember that forever.")
-                        else:
-                            ui.add_message('sys', 'Failed to pin memory — check logs.')
-
-                elif cmd.startswith('/think'):
-                    query = user_input[6:].strip()
-                    if not query:
-                        ui.add_message('sys', 'Usage: /think <question>')
-                        ui._draw()
-                        continue
-
-                    # deep_think=True does everything set_reasoning(True) used to
-                    # (token budget scale) plus widens memory/knowledge recall and
-                    # injects the structured multi-angle reasoning scaffold — see
-                    # cognition.think's module docstring "Deep-think mode". Same
-                    # path a plain "think this through more carefully" message
-                    # takes via route()'s fast-path check.
-                    ui.add_message('you', f'[think] {query}')
-                    ui.turn_start()
-                    ui._draw()
-
-                    raw_chunks     = []
-                    in_think_block = False
-                    think_closed   = False
-
-                    # Bind raw_chunks as a default arg: this callback is defined inside
-                    # the REPL loop and the name is rebound every iteration. Today
-                    # think.chat() invokes it synchronously, so the closure would
-                    # be safe — but binding makes that guarantee structural, not
-                    # accidental, if the callback ever escapes to another thread.
-                    def _think_token_cb(token, _chunks=raw_chunks):
-                        nonlocal in_think_block, think_closed
-                        _chunks.append(token)
-                        assembled = "".join(_chunks)
-
-                        if not think_closed:
-                            if "<think>" in assembled and not in_think_block:
-                                in_think_block = True
-                            if in_think_block:
-                                if "</think>" in assembled:
-                                    in_think_block = False
-                                    think_closed   = True
-                                return
-
-                        ui.stream_token(token)
-                        ui._draw(buf=[])
-
-                    _, summary = think.chat(
-                        query,
-                        token_callback=_think_token_cb,
-                        deep_think=True,
-                        return_deep_think_summary=True,
-                    )
-
-                    # Prefer structured evidence summary over raw model CoT fragment.
-                    if summary:
-                        ui.add_message('sys', summary)
-                    else:
-                        assembled_full   = "".join(raw_chunks)
-                        scratchpad_match = re.search(r"<think>(.*?)</think>", assembled_full, re.DOTALL)
-                        if scratchpad_match:
-                            inner = scratchpad_match.group(1).strip()
-                            if inner:
-                                ui.add_message('sys',
-                                    f'[scratchpad] {inner[:300]}{"…" if len(inner) > 300 else ""}')
-
-                    ui.stream_commit()
-                    ui._draw()
-                    continue
 
                 elif cmd == '/voice':
                     if speak is None:
@@ -1744,8 +1640,13 @@ def run_session(ui, args) -> None:
                         '/quit /exit              — end session',
                         '/reset                   — clear short-term context',
                         '/clear                   — wipe long-term memories',
-                        '/remember                — pin last turn forever (decay-proof)',
-                        '/memory                  — show stored memories',
+                        '/remember [fact]         — pin a fact or the last exchange',
+                        '/memory                  — list recent notes and IDs',
+                        '/recall <topic>          — find matching notes',
+                        '/correct <id> <fact>     — replace a note and retain its history',
+                        '/task <goal>             — work on a task with tools',
+                        '/tasks                   — check recent task progress',
+                        '/resume <id>             — continue unfinished work',
                         '/think <question>        — deep reasoning (wider recall, recency filter, evidence tags, scaffold)',
                         '/web <query>             — web search',
                         '/voice                   — toggle TTS on/off',
@@ -1764,34 +1665,6 @@ def run_session(ui, args) -> None:
                         '  "help"                 → /help',
                     ]:
                         ui.add_message('sys', line)
-
-                elif cmd == '/web' or cmd.startswith('/web '):
-                    query = user_input[4:].strip() if cmd == '/web' else user_input[5:].strip()
-                    if not query:
-                        ui.add_message('sys', 'Usage: /web <query>')
-                    else:
-                        ui.add_message('sys', f'Searching: "{query}"')
-                        ui._draw()
-                        try:
-                            context = web_search_context(query)
-                        except Exception as e:
-                            ui.add_message('sys', f'Search failed: {e}')
-                            ui._draw()
-                            continue
-                        if not context:
-                            ui.add_message('sys', 'No search results found.')
-                            ui._draw()
-                            continue
-                        ui.turn_start()
-                        def _web_token_cb(token):
-                            ui.stream_token(token)
-                            ui._draw(buf=[])
-                        think.chat(
-                            f"<search_results query='{query}'>\n{context}\n\nAnswer ONLY using these search results.",
-                            token_callback=_web_token_cb,
-                        )
-                        ui.stream_commit()
-                    ui._draw()
 
                 else:
                     ui.add_message('sys', f'Unknown command: {user_input}')
@@ -1820,23 +1693,136 @@ def run_session(ui, args) -> None:
             try:
                 from system.userspace import current_user_id
                 turn_uid = current_user_id()
-                if turn_uid != last_bound_uid:
+                bound_uid = getattr(memorize, "get_user_id", lambda: last_bound_uid)()
+                if turn_uid != last_bound_uid or bound_uid != turn_uid:
                     # Think history is process-local; never carry one identity's chat
                     # turns into another identity's prompt.
-                    think.reset_context()
-                    if memorize is not None:
+                    if memorize is not None and bound_uid != turn_uid:
                         if not memorize.switch_user(turn_uid):
                             log.error("turn skipped: memory switch to %r failed — "
                                       "refusing to read the wrong user's store.", turn_uid)
                             ui.add_message('sys', 'Turn skipped: memory was busy switching users. Please retry your message.')
                             ui._draw()
                             continue
+                    think.reset_context()
                     last_bound_uid = turn_uid
+
+                if cmd in {"/clear", "/reset"}:
+                    if cmd == "/reset":
+                        think.reset_context()
+                        ui.add_message("sys", "Short-term context cleared.")
+                    elif memorize is None:
+                        ui.add_message("sys", "Memory backend unavailable.")
+                    elif voice_info:
+                        ui.add_message("sys", "To clear your notes, type /clear.")
+                    elif not think.wait_for_memory(timeout=15):
+                        ui.add_message("sys", "A memory write is still running. Please retry /clear shortly.")
+                    else:
+                        memorize.clear()
+                        think.reset_context()
+                        ui.add_message("sys", "Personal notes and conversation context cleared.")
+                    ui._draw()
+                    continue
+
+                if command == '/think':
+                    query = user_input[6:].strip()
+                    if not query:
+                        ui.add_message('sys', 'Usage: /think <question>')
+                        ui._draw()
+                        continue
+
+                    # deep_think=True does everything set_reasoning(True) used to
+                    # (token budget scale) plus widens memory/knowledge recall and
+                    # injects the structured multi-angle reasoning scaffold — see
+                    # cognition.think's module docstring "Deep-think mode". Same
+                    # path a plain "think this through more carefully" message
+                    # takes via route()'s fast-path check.
+                    ui.add_message('you', f'[think] {query}')
+                    ui.turn_start()
+                    ui._draw()
+
+                    raw_chunks     = []
+                    in_think_block = False
+                    think_closed   = False
+
+                    # Bind raw_chunks as a default arg: this callback is defined inside
+                    # the REPL loop and the name is rebound every iteration. Today
+                    # think.chat() invokes it synchronously, so the closure would
+                    # be safe — but binding makes that guarantee structural, not
+                    # accidental, if the callback ever escapes to another thread.
+                    def _think_token_cb(token, _chunks=raw_chunks):
+                        nonlocal in_think_block, think_closed
+                        _chunks.append(token)
+                        assembled = "".join(_chunks)
+
+                        if not think_closed:
+                            if "<think>" in assembled and not in_think_block:
+                                in_think_block = True
+                            if in_think_block:
+                                if "</think>" in assembled:
+                                    in_think_block = False
+                                    think_closed   = True
+                                return
+
+                        ui.stream_token(token)
+                        ui._draw(buf=[])
+
+                    _, summary = think.chat(
+                        query,
+                        token_callback=_think_token_cb,
+                        deep_think=True,
+                        return_deep_think_summary=True,
+                    )
+
+                    # Prefer structured evidence summary over raw model CoT fragment.
+                    if summary:
+                        ui.add_message('sys', summary)
+                    else:
+                        assembled_full   = "".join(raw_chunks)
+                        scratchpad_match = re.search(r"<think>(.*?)</think>", assembled_full, re.DOTALL)
+                        if scratchpad_match:
+                            inner = scratchpad_match.group(1).strip()
+                            if inner:
+                                ui.add_message('sys',
+                                    f'[scratchpad] {inner[:300]}{"…" if len(inner) > 300 else ""}')
+
+                    ui.stream_commit()
+                    ui._draw()
+                    continue
+
+                if command == '/web':
+                    query = user_input[4:].strip()
+                    if not query:
+                        ui.add_message('sys', 'Usage: /web <query>')
+                    else:
+                        ui.add_message('sys', f'Searching: "{query}"')
+                        ui._draw()
+                        try:
+                            context = web_search_context(query)
+                        except Exception as e:
+                            ui.add_message('sys', f'Search failed: {e}')
+                            ui._draw()
+                            continue
+                        if not context:
+                            ui.add_message('sys', 'No search results found.')
+                            ui._draw()
+                            continue
+                        ui.turn_start()
+                        def _web_token_cb(token):
+                            ui.stream_token(token)
+                            ui._draw(buf=[])
+                        think.chat(
+                            f"<search_results query='{query}'>\n{context}\n\nAnswer ONLY using these search results.",
+                            token_callback=_web_token_cb,
+                        )
+                        ui.stream_commit()
+                    ui._draw()
+                    continue
 
                 # Explicit camera requests also work for ASR; await a frame before
                 # asking the language model to describe what it can see.
                 from sensory.vision import camera_intent, grant_camera, VisualInput
-                camera_request = None if isinstance(user_input, VisualInput) else camera_intent(user_input)
+                camera_request = None if isinstance(user_input, VisualInput) or command in routed_commands else camera_intent(user_input)
                 camera_ui = getattr(ui, "request_camera_action", None)
                 if camera_request and callable(camera_ui):
                     grant_camera(turn_uid)
@@ -1930,7 +1916,6 @@ def run_session(ui, args) -> None:
                 requested_camera = take_camera_action(turn_uid)
                 if requested_camera and callable(camera_ui):
                     camera_ui(requested_camera, user_input)
-                last_turn = (user_input, reply_text or "")
                 current_latency["assistant_done_at"] = time.monotonic()
 
                 usage = getattr(think, "last_usage", None) or {}

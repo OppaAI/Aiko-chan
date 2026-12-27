@@ -1,0 +1,222 @@
+"""Restart, identity, approval and evidence boundaries for tracked tasks."""
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+from pydantic import BaseModel
+
+import agentic.agentic as ag
+from agentic.tasks import TaskUnavailable, open_task, record_approval, task_overview
+
+
+@pytest.fixture(autouse=True)
+def task_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_SPACE_ROOT", str(tmp_path / "users"))
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path / "work"))
+
+
+def test_resume_persists_only_confirmed_artifacts():
+    with open_task("rowan", goal="Write and review a note") as run:
+        tid = run.id
+        run.before_write("save_note")
+        run.record(ag.ToolResult(True, "save_note", {"private": "secret material"},
+                                 'note saved\n{"path":"notes/a.md","body":"do not retain"}'), write=True)
+        with pytest.raises(TaskUnavailable, match="still working"):
+            with open_task("rowan", resume=tid):
+                pytest.fail("claimed concurrently")
+    assert "paused" in task_overview("rowan")
+    assert tid not in task_overview("another")
+    with pytest.raises(TaskUnavailable):
+        with open_task("another", resume=tid):
+            pytest.fail("wrong owner")
+    with open_task("rowan", resume=tid) as run:
+        assert run.completed_writes == {"save_note"}
+        assert "notes/a.md" in run.context()
+        assert "do not retain" not in run.context() and "secret material" not in run.context()
+        run.finish(True)
+    assert "done" in task_overview("rowan", tid)
+    with pytest.raises(TaskUnavailable, match="complete"):
+        with open_task("rowan", resume=tid):
+            pytest.fail("completed tasks must not run again")
+
+
+def test_uncertain_side_effect_never_restarts():
+    with pytest.raises(RuntimeError):
+        with open_task("rowan", goal="Save note") as run:
+            tid = run.id
+            run.before_write("save_note")
+            raise RuntimeError("process interrupted")
+    with pytest.raises(TaskUnavailable, match="can’t confirm"):
+        with open_task("rowan", resume=tid):
+            pytest.fail("unknown write replayed")
+    assert "check save_note" in task_overview("rowan")
+
+
+def test_approval_is_a_separate_claim():
+    with open_task("rowan", goal="Create a note") as run:
+        tid = run.id
+        run.before_write("save_note")
+        run.record(ag.ToolResult(False, "save_note", {}, '{"run_id":"run-ab12cd"}',
+                                 error_type="needs_approval"), write=True)
+    with pytest.raises(TaskUnavailable, match="approval"):
+        with open_task("rowan", resume=tid):
+            pytest.fail("task resume is not approval")
+    result = ag.ToolResult(True, "save_note", {}, '{"path":"notes/new.md"}')
+    record_approval("someone", "run-ab12cd", result)
+    assert "run-ab12cd" in task_overview("rowan")
+    record_approval("rowan", "run-ab12cd", result)
+    record_approval("rowan", "run-ab12cd", result)
+    with open_task("rowan", resume=tid) as run:
+        assert run.completed_writes == {"save_note"}
+        assert len(run.steps) == 2
+
+
+def test_journal_rejects_guest_and_credential():
+    for uid, goal in (("guest", "create checklist"), ("rowan", "Save my token=abc123")):
+        with pytest.raises(TaskUnavailable):
+            with open_task(uid, goal=goal):
+                pytest.fail("unsafe request recorded")
+
+
+def test_checklist_and_saved_path_round_trip():
+    from agentic.toolkit.plan import create_checklist, read_workspace_file, save_note
+    draft = create_checklist("Picnic", "water, a blanket, sunscreen")
+    assert draft.count("- [ ] ") == 3
+    first = json.loads(save_note("Picnic", draft).split("\n", 1)[1])
+    second = json.loads(save_note("Picnic", "Other list").split("\n", 1)[1])
+    assert first["path"] != second["path"]
+    assert read_workspace_file(first["path"]) == draft
+    assert read_workspace_file(second["path"]) == "Other list"
+
+
+def test_stop_batch_on_first_approval(monkeypatch):
+    dispatched = []
+    def approval(name, args, state, **kw):
+        dispatched.append(name)
+        result = ag.ToolResult(False, name, args, '{"run_id":"run-aabbcc"}', error_type="needs_approval")
+        state.record(result)
+        return result
+    monkeypatch.setattr(ag, "execute_tool_with_policy", approval)
+    calls = [("a", "save_note", {}), ("b", "save_note", {"title": "b"}), ("c", "repo_read_file", {})]
+    results = list(ag._run_tool_batch(calls, ag.TaskState("save"), None, None, [], set()))
+    assert dispatched == ["save_note"]
+    assert [r[2].error_type for r in results] == ["needs_approval", "batch_paused", "batch_paused"]
+
+
+def _message(text="", calls=()):
+    defs = [dict(id=str(i), type="function", function=dict(name=n, arguments=a))
+            for i, (n, a) in enumerate(calls)]
+    return SimpleNamespace(
+        content=text,
+        tool_calls=[SimpleNamespace(id=d["id"], function=SimpleNamespace(**d["function"])) for d in defs],
+        model_dump=lambda **kw: {"role": "assistant", "content": text, "tool_calls": defs},
+    )
+
+
+@pytest.fixture
+def loop(monkeypatch):
+    owner = SimpleNamespace(
+        user_id="rowan", _persona="Aiko", _persona_core=lambda: "Aiko", _history_lock=threading.RLock(),
+        _history=[], _get_memorize=lambda: None, _store_async=lambda *a: None,
+        _fetch_memory_and_knowledge=lambda *a, **kw: ([], ""),
+        _emit=lambda text, token_callback: token_callback(text) if token_callback else None,
+    )
+    profile = SimpleNamespace(capability_ids=[], tool_domains=set(), system_overlay="", max_iter=4, research_budget=1)
+    monkeypatch.setattr(ag, "AGENT_EXECUTOR_MODE", "react")
+    monkeypatch.setattr(ag, "AGENT_VERIFY_FINAL", True)
+    monkeypatch.setattr(ag, "AGENT_VERIFY_LLM_MODE", "off")
+    monkeypatch.setattr(ag, "AGENT_MAX_FINAL_REPAIRS", 1)
+    monkeypatch.setattr(ag, "_append_step_trace", lambda *a, **kw: None)
+    monkeypatch.setattr(ag, "match_capabilities", lambda *a, **kw: [])
+    monkeypatch.setattr(ag, "resolve_handoff", lambda *a, **kw: profile)
+    monkeypatch.setattr(ag, "_recent_history_messages", lambda *a, **kw: [])
+    monkeypatch.setattr(ag, "failure_lessons_context", lambda *a, **kw: "")
+    monkeypatch.setattr(ag, "_similar_successful_experience", lambda *a, **kw: "")
+    monkeypatch.setattr(ag, "tool_schemas", lambda: [{"function": {"name": "save_note"}}])
+    monkeypatch.setattr(ag, "_enforce_agentic_context_budget", lambda *a, **kw: ("", "", "", ""))
+    monkeypatch.setattr(ag.experience, "record_experience", lambda *a, **kw: None)
+    monkeypatch.setattr(ag.skill_learning, "propose_skill_from_run", lambda *a, **kw: None)
+    monkeypatch.setattr("cognition.fly_behavior.should_abort_plan", lambda *_: False)
+    return owner
+
+
+def test_rejected_answer_never_emitted_or_remembered(monkeypatch, loop):
+    sent = []
+    def model(owner, messages, tools, callback):
+        assert callback is None
+        return _message("Unverified draft"), None
+    monkeypatch.setattr(ag, "_stream_agent_message", model)
+    monkeypatch.setattr(ag, "_verify_final_answer", lambda *a: ag.VerificationResult(False, "unsupported", 0))
+    loop._store_async = lambda *_: pytest.fail("failed draft remembered")
+    result = ag.run_agentic_chat(loop, "check", token_callback=sent.append)
+    assert "Unverified draft" not in str(sent) + str(loop._history)
+    assert "verify" in result and sent.count(result) == 1
+
+
+@pytest.mark.parametrize("as_call", [False, True])
+def test_schema_failure_at_zero_repairs(monkeypatch, loop, as_call):
+    class Model(BaseModel):
+        answer: int
+    msg = _message(calls=[("final_answer", '{"answer":"bad"}')]) if as_call else _message("bad")
+    monkeypatch.setattr(ag, "AGENT_MAX_FINAL_REPAIRS", 0)
+    monkeypatch.setattr(ag, "_stream_agent_message", lambda *a: (msg, None))
+    answer = ag.run_agentic_chat(loop, "give a number", output_model=Model)
+    assert json.loads(answer)["error_type"] == "structured_output_validation_failed"
+
+
+def test_malformed_and_unoffered_calls_never_dispatched(monkeypatch, loop):
+    first = _message(calls=[("save_note", "[]"), ("send_message", "{}")])
+    msgs = iter([first, _message("I could not save or send anything.")])
+    monkeypatch.setattr(ag, "_stream_agent_message", lambda *a: (next(msgs), None))
+    monkeypatch.setattr(ag, "execute_tool_with_policy", lambda *a, **kw: pytest.fail("unsafe dispatch"))
+    result = ag.run_agentic_chat(loop, "save it", include_history=False)
+    assert "could not save" in result
+    assert loop._history == []
+
+
+def test_resume_removes_completed_writes_from_tools(monkeypatch, loop):
+    with open_task("rowan", goal="make a note") as run:
+        tid = run.id
+        run.before_write("save_note")
+        run.record(ag.ToolResult(True, "save_note", {}, '{"path":"notes/a.md"}'), write=True)
+    def model(owner, messages, tools, callback):
+        assert not tools
+        assert "notes/a.md" in messages[0]["content"]
+        return _message("I saved it in notes/a.md."), None
+    monkeypatch.setattr(ag, "_stream_agent_message", model)
+    with open_task("rowan", resume=tid) as run:
+        ag.run_agentic_chat(loop, run.goal, task_run=run)
+    assert "done" in task_overview("rowan")
+
+
+def test_tracked_readback_uses_verified_saved_path(monkeypatch, loop):
+    offered = [{"function": {"name": name}} for name in ("save_note", "read_workspace_file")]
+    monkeypatch.setattr(ag, "tool_schemas", lambda: offered)
+    monkeypatch.setattr(ag, "filtered_tool_schemas", lambda tools, caps: tools)
+    msgs = iter([
+        _message(calls=[("read_workspace_file", '{"relative_path":"notes/Picnic"}')]),
+        _message(calls=[("save_note", '{"title":"Picnic","content":"Water"}')]),
+        _message("The note is saved at notes/picnic.md and contains Water."),
+    ])
+    def model(owner, messages, tools, callback):
+        if len(messages) > 4:
+            assert messages[-1]["role"] == "tool"
+            assert "Requested readback result" in messages[-1]["content"]
+        return next(msgs), None
+    monkeypatch.setattr(ag, "_stream_agent_message", model)
+    calls = []
+    def dispatch(name, args, state, **kw):
+        calls.append((name, args))
+        content = '{"path":"notes/picnic.md"}' if name == "save_note" else "Water"
+        result = (ag.ToolResult(False, name, args, "[read failed: file not found: notes/Picnic]",
+                                error_type="read_failed")
+                  if args.get("relative_path") == "notes/Picnic" else ag.ToolResult(True, name, args, content))
+        state.record(result)
+        return result
+    monkeypatch.setattr(ag, "execute_tool_with_policy", dispatch)
+    with open_task("rowan", goal="Save a note named Picnic and read it back.") as run:
+        result = ag.run_agentic_chat(loop, run.goal, task_run=run)
+        assert "notes/picnic.md" in result
+        assert run.status == "done"
+    assert calls[-1] == ("read_workspace_file", {"relative_path": "notes/picnic.md"})

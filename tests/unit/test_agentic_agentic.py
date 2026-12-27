@@ -586,6 +586,7 @@ class TestRunAgenticChatSmoke:
 
 @pytest.mark.parametrize("confidence", [int("9" * 400), float("nan")], ids=["overflow", "nan"])
 def test_invalid_needle_confidence_falls_back_to_openai(monkeypatch, confidence):
+    monkeypatch.setattr("agentic.agentic.NEEDLE_LOCAL", False)
     monkeypatch.setattr("agentic.agentic.AGENT_REACT_BACKEND", "needle")
     needle_response = MagicMock()
     needle_response.read.return_value = json.dumps({

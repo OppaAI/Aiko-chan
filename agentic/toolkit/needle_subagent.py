@@ -130,7 +130,7 @@ def needle_subagent(task: str = "", tools_hint: str = "", context: str = "") -> 
         return json_block("needle_subagent", {"ok": False, "error": "no allowed tools resolved"})
 
     local = os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"}
-    weights = os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact")
+    weights = os.getenv("NEEDLE_WEIGHTS", "models/needle3.cact")
     if local:
         client = get_local_client(
             worker.base_url,

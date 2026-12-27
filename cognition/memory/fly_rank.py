@@ -48,6 +48,8 @@ def adjust_recall_score(
     *,
     user_id: str | None = None,
     memory_id: str | int | None = None,
+    stored_vector: list[float] | None = None,
+    preferences: list[dict] | None = None,
     weight_env: str = "MEMORY_FLYMB_LTM_W",
     default_weight: float = 0.04,
     log_influence: bool = True,
@@ -66,7 +68,10 @@ def adjust_recall_score(
         delta = w * bias * _float_env("MEMORY_FLYMB_AVOID_MULT", 1.8) if bias < 0 else w * bias
     try:
         from cognition.memory.preference_store import preference_delta
-        pdelta = preference_delta(text, user_id=user_id)
+        if stored_vector is None:
+            pdelta = preference_delta(text, user_id=user_id)
+        else:
+            pdelta = preference_delta(text, user_id=user_id, stored_vector=stored_vector, preferences=preferences)
         meta["pref_delta"] = round(pdelta, 5)
         delta += pdelta
     except Exception:

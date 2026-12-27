@@ -62,7 +62,7 @@ def needle_team_status() -> str:
                         '"base_url":"local://research","allowed_tools":["adaptive_search"]}]',
                 "backend": os.getenv("AGENT_REACT_BACKEND", "openai"),
                 "local": os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"},
-                "weights": os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact"),
+                "weights": os.getenv("NEEDLE_WEIGHTS", "models/needle3.cact"),
             })
         try:
             max_w = int(os.getenv("NEEDLE_MAX_WORKERS", "4"))
@@ -76,7 +76,7 @@ def needle_team_status() -> str:
             "workers": [_worker_summary(w) for w in workers],
             "backend": os.getenv("AGENT_REACT_BACKEND", "openai"),
             "local": os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"},
-            "weights": os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact"),
+            "weights": os.getenv("NEEDLE_WEIGHTS", "models/needle3.cact"),
             "note": "Needle proposes tool calls only; Aiko validates + executes.",
         })
     except Exception as e:
@@ -122,7 +122,7 @@ def needle_team_run(task: str = "", tools_hint: str = "") -> str:
             timeout = float(os.getenv("NEEDLE_TIMEOUT", "15"))
             conf = float(os.getenv("NEEDLE_CONFIDENCE_THRESHOLD", "0.85"))
             local = os.getenv("NEEDLE_LOCAL", "1").strip().lower() in {"1", "true", "yes", "on"}
-            weights = os.getenv("NEEDLE_WEIGHTS", "/home/oppa-ai/Aiko-chan/models/needle3.cact")
+            weights = os.getenv("NEEDLE_WEIGHTS", "models/needle3.cact")
         except ValueError as e:
             return json_block("needle_team_run", {"ok": False, "error": f"bad Needle env: {e}"})
         try:

@@ -40,6 +40,8 @@ def harness(monkeypatch):
     monkeypatch.setattr(engine, "registry", reg)
     monkeypatch.setattr(engine, "_gate_tool_call", lambda *a, **kw: None)
     monkeypatch.setattr(engine, "_preference_requires_approval", lambda name: False)
+    # This fixture stubs the HTTP client. The production default is local.
+    monkeypatch.setenv("NEEDLE_LOCAL", "0")
     monkeypatch.setenv("NEEDLE_MAX_WORKERS", "4")
     monkeypatch.setenv("NEEDLE_WORKERS", json.dumps([
         {"id": "reader", "base_url": "http://reader", "allowed_tools": ["repo_read_file"]},

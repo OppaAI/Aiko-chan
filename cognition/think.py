@@ -804,7 +804,7 @@ _LEARNED_KNOWLEDGE_HINT_RE = re.compile(
 
 
 _PERSONAL_FACT_RE = re.compile(
-    r"\b(who am i|my name|what(?:'s| is) my|tell me .*my|"
+    r"\b(who am i|my name|what(?:'s| is) my|what (?:did|do) i|where (?:is|are) my|tell me .*my|"
     r"my (favorite|favourite|birthday|age|location|email|name|hobby|hobbies|"
     r"likes?|dislikes?|plans?|preferences?))\b",
     re.IGNORECASE,
@@ -1511,6 +1511,35 @@ class AikoThink:
                 # to answer, not WHAT kind of task this is, so it bypasses
                 # agentic/webchat/localchat classification entirely rather than
                 # competing with them. See module docstring "Deep-think mode".
+                from cognition.memory.commands import answer_memory_request, answer_pinned_fact, memory_request
+                note_request = memory_request(user_input)
+                command, _, argument = user_input.strip().partition(" ")
+                if command.casefold() in {"/task", "/tasks", "/resume"}:
+                    _verdict, _text = self._apply_gate_verdict(
+                        *self._collect_inbound_gate(_gate_future, user_input, user_id),
+                        user_input=user_input, user_id=user_id, token_callback=token_callback,
+                        system_note=system_note, route_t0=_route_t0)
+                    if _verdict == "return":
+                        return _text
+                    return self._task_command(command.casefold(), argument.strip(), user_id, user_input,
+                                              token_callback, _text, gate_result, _route_t0)
+                pinned = None if note_request or system_note else answer_pinned_fact(_mem_for_gate, user_input, user_id)
+                if note_request or pinned:
+                    _verdict, _text = self._apply_gate_verdict(
+                        *self._collect_inbound_gate(_gate_future, user_input, user_id),
+                        user_input=user_input, user_id=user_id, token_callback=token_callback,
+                        system_note=system_note, route_t0=_route_t0)
+                    if _verdict == "return":
+                        return _text
+                    if pinned and not _text:
+                        self.last_prompt_debug = {"mode": "pinned_fact", "memory_prompt": pinned}
+                        self.last_usage = {"completion_text": pinned}
+                        return self._finish_direct_turn(user_input, pinned, token_callback)
+                    if pinned:
+                        return self.chat(user_input, token_callback=token_callback, system_note=_text)
+                    # Replies and lists are not conversations to re-extract.
+                    reply = answer_memory_request(self, note_request, user_id)
+                    return self._finalize_response(user_input, reply, token_callback=token_callback)
                 if _is_deep_think_request(user_input):
                     _brain_trace.record_step(
                         "think.route",
@@ -1933,7 +1962,7 @@ class AikoThink:
         # Keep related_experience (different store, still useful).
         _related_override = None
         try:
-            if _blank_empty_knowledge(knowledge_block):
+            if memories and _blank_empty_knowledge(knowledge_block):
                 from cognition.memory.narrative import (
                     related_experience,
                     seed_entities_from_memories,
@@ -2213,6 +2242,10 @@ class AikoThink:
                 ctx.set(outputs={"intent": "localchat", "vector": None},
                         factors=["ROUTE_ENABLED=0 → forced localchat"])
                 return "localchat", None
+            if _is_greeting_only(user_input):
+                ctx.set(outputs={"intent": "greeting", "vector": None},
+                        factors=["standalone greeting"])
+                return "greeting", None
             # Tiny inputs ("dl y", "ok?") carry no signal for semantic
             # label scoring — embedding noise once routed "dl y" to
             # greeting with memory skipped. Fall through to localchat
@@ -2611,13 +2644,56 @@ class AikoThink:
             include_history=include_history,
         )
 
+    def _task_command(self, command, argument, uid, raw, callback, system_note, gate, started):
+        from agentic.tasks import TaskUnavailable, open_task, task_overview
+        from cognition.conscience import hooks
+
+        def reply(text):
+            return self._finalize_response(raw, text, token_callback=callback)
+
+        try:
+            if command == "/tasks":
+                return reply(task_overview(uid, argument.lower()))
+            if not _AGENTIC_MODE_ON:
+                return reply("🙂: Tool use is turned off right now. I can still talk through a plan with you.")
+            if command == "/resume" and not argument:
+                return reply("🙂: Which task should I continue? Use /resume with an ID from /tasks.")
+            options = {"resume": argument.lower()} if command == "/resume" else {"goal": argument}
+            with open_task(uid, **options) as run:
+                if run.resumed:
+                    # Evaluate the actual stored request again under the current
+                    # policy. A task ID never grants permission to take action.
+                    mem = self._get_memorize()
+                    future = CONTEXT_POOL.submit(
+                        hooks.gate_respond, user_input=run.goal, user_id=uid,
+                        llm_client=self._client, embedder=getattr(getattr(mem, "_mem", None), "_embedder", None),
+                        surface="chat",
+                    )
+                    verdict, system_note = self._apply_gate_verdict(
+                        *self._collect_inbound_gate(future, run.goal, uid),
+                        user_input=run.goal, user_id=uid, token_callback=callback,
+                        system_note=system_note, route_t0=started)
+                    if verdict == "return":
+                        return system_note
+                if callback:
+                    callback(f"__STATUS__:task:{run.id}\n")
+                return self.agentic_chat(
+                    run.goal, token_callback=callback, _from_route=True, system_note=system_note,
+                    gate_result=gate, task_run=run,
+                )
+        except TaskUnavailable as exc:
+            return reply(f"🙂: {exc}")
+        except Exception:
+            log.exception("Tracked task interrupted")
+            return reply("😟: I couldn’t finish that task. Please check /tasks before trying again.")
+
     def agentic_chat(
         self, user_input: str, token_callback=None, mem_kb_future=None,
         query_vec: np.ndarray | None = None, _from_route: bool = False,
         system_note: str | None = None,
         gate_result: tuple[bool, str, str] | None = None,
         include_history: bool = True, lean_context: bool = False,
-        worker_mode: bool = False,
+        worker_mode: bool = False, task_run=None,
     ) -> str:
         """Delegate task-mode execution to agentic.agentic.
 
@@ -2667,11 +2743,13 @@ class AikoThink:
                 # Workers already have a fixed coding toolset; embedding the
                 # scheduled prompt cannot change routing and needlessly makes
                 # an idle build depend on the memory/embedding service.
-                cap_vec = reason.cached_embed_query(
-                    embedder,
-                    user_input,
-                    instruct="Which capability/tool domain applies to this task?",
-                ) if embedder is not None and hasattr(embedder, "embed_query") else None
+                if embedder is not None and hasattr(embedder, "embed_query"):
+                    try:
+                        cap_vec = reason.cached_embed_query(
+                            embedder, user_input, instruct="Which capability/tool domain applies to this task?",
+                        )
+                    except Exception as exc:
+                        log.debug("Using keyword tool selection during embedding outage: %s", exc)
             if system_note and system_note.strip():
                 # Agentic prompt plumbing lives in run_agentic_chat; carry the
                 # notices as marked situational context so drained notes are
@@ -2681,7 +2759,7 @@ class AikoThink:
                 self, user_input, token_callback=token_callback,
                 mem_kb_future=mem_kb_future, query_vec=query_vec, cap_vec=cap_vec,
                 include_history=include_history, lean_context=lean_context,
-                worker_mode=worker_mode,
+                worker_mode=worker_mode, **({"task_run": task_run} if task_run is not None else {}),
             )
             return response
         finally:
@@ -2972,6 +3050,11 @@ class AikoThink:
 
             if skip_memory:
                 core_system, volatile_system = self._current_system_prompt_parts(raw_input)
+                if _is_greeting_only(raw_input):
+                    volatile_system = (
+                        "Respond to the greeting directly in one warm sentence. "
+                        "Let the user choose what to talk about next."
+                    )
             else:
                 # Pre-fetched concurrently with the recall chain above.
                 core_system, volatile_system = _recall_core_system, _recall_volatile_system
@@ -2980,6 +3063,12 @@ class AikoThink:
                     volatile_system = f"{volatile_system}\n\n{_fit_recall_block(persona_block, 'persona')}"
                 if memory_block:
                     volatile_system = f"{volatile_system}\n\n{_fit_recall_block(memory_block, 'memory')}"
+                    if _PERSONAL_FACT_RE.search(raw_input or ""):
+                        volatile_system += (
+                            "\nAnswer the personal question in one warm sentence, using only details "
+                            "the user shared. Never add an imagined experience, sound, or reaction. "
+                            "If the specific detail is missing, say you’re unsure."
+                        )
                 if situation_block:
                     volatile_system = f"{volatile_system}\n\n{situation_block}"
                 if metacognitive_block:
@@ -3093,9 +3182,14 @@ class AikoThink:
                     pass
 
             _wm_mem = self._get_memorize()
-            if _wm_mem is not None:
+            if _wm_mem is not None and include_history and not skip_memory:
                 try:
-                    _wm_block = _wm_mem.wm_context_block()
+                    with self._history_lock:
+                        recent_inputs = tuple(
+                            m["content"] for m in self._history[-max(1, CONTEXT_WINDOW_TURNS * 2 - 1):]
+                            if m.get("role") == "user" and isinstance(m.get("content"), str)
+                        )
+                    _wm_block = _wm_mem.wm_context_block(recent_inputs=recent_inputs)
                     if _wm_block:
                         volatile_system = f"{volatile_system}\n\n{_wm_block}"
                 except Exception:
@@ -3252,43 +3346,7 @@ class AikoThink:
                 _ask_out=_ask_out,
             )
 
-            if _ask_out.get("escalation_id"):
-                # ASK: the turn's record is held for a human accept/decline.
-                # Nothing enters history or memory yet — the existing
-                # approve/deny ccc-<id> path completes it (commit or purge).
-                from cognition.conscience.hooks import (
-                    hold_output_for_approval, push_turn_ask_notice,
-                )
-                import uuid as _uuid
-                # Stable anchor: history can be prefix-trimmed between the
-                # hold and the decision, so a numeric index is unsafe. Stamp
-                # a token on this turn's user entry; completion resolves it
-                # under the history lock and fails closed when it's gone.
-                _hold_token = _uuid.uuid4().hex[:12]
-                with self._history_lock:
-                    if self._history and self._history[-1].get("role") == "user":
-                        self._history[-1]["_hold_token"] = _hold_token
-                    else:
-                        _hold_token = None
-                hold_output_for_approval(
-                    _ask_out["escalation_id"],
-                    held_text=_ask_out["held_text"],
-                    sentence_indices=_ask_out["sentence_indices"],
-                    categories=_ask_out["categories"],
-                    user_id=_ask_out["user_id"],
-                    history_len=len(self._history),
-                    hold_token=_hold_token,
-                    user_input=raw_input,
-                    store_turn=store_turn,
-                    related_escalation_ids=_ask_out.get("related_escalation_ids"),
-                )
-                push_turn_ask_notice(
-                    _ask_out["user_id"], _ask_out["escalation_id"],
-                    _ask_out["notice_summary"],
-                )
-            else:
-                with self._history_lock:
-                    self._history.append({"role": "assistant", "content": raw_response})
+            self._record_answer(raw_input, raw_response, _ask_out, store_turn)
 
             # The turn completed successfully: the pending policy echo that
             # rode this turn's prompt counts as delivered, unlocking
@@ -3323,6 +3381,60 @@ class AikoThink:
         # re-triggering the net on the context blob would double-search.
         return self.chat(context, token_callback=token_callback, _history_label=query, websearch_net=False)
 
+    def _record_answer(self, raw_input, raw_response, _ask_out, store_turn):
+        """Append a reviewed reply or hold its record for the usual approval flow."""
+        if _ask_out.get("escalation_id"):
+            # ASK: the turn's record is held for a human accept/decline.
+            # Nothing enters history or memory yet — the existing
+            # approve/deny ccc-<id> path completes it (commit or purge).
+            from cognition.conscience.hooks import (
+                hold_output_for_approval, push_turn_ask_notice,
+            )
+            import uuid as _uuid
+            # Stable anchor: history can be prefix-trimmed between the
+            # hold and the decision, so a numeric index is unsafe. Stamp
+            # a token on this turn's user entry; completion resolves it
+            # under the history lock and fails closed when it's gone.
+            _hold_token = _uuid.uuid4().hex[:12]
+            with self._history_lock:
+                if self._history and self._history[-1].get("role") == "user":
+                    self._history[-1]["_hold_token"] = _hold_token
+                else:
+                    _hold_token = None
+            hold_output_for_approval(
+                _ask_out["escalation_id"],
+                held_text=_ask_out["held_text"],
+                sentence_indices=_ask_out["sentence_indices"],
+                categories=_ask_out["categories"],
+                user_id=_ask_out["user_id"],
+                history_len=len(self._history),
+                hold_token=_hold_token,
+                user_input=raw_input,
+                store_turn=store_turn,
+                related_escalation_ids=_ask_out.get("related_escalation_ids"),
+            )
+            push_turn_ask_notice(
+                _ask_out["user_id"], _ask_out["escalation_id"],
+                _ask_out["notice_summary"],
+            )
+        else:
+            with self._history_lock:
+                self._history.append({"role": "assistant", "content": raw_response})
+
+    def _finish_direct_turn(self, text, draft, callback, *, store_turn=False, include_history=True):
+        """Use the same output gate and history rules for grounded answers and agent runs."""
+        held = {}
+        reply = self._finalize_response(text, draft, token_callback=callback,
+                                        _ask_out=held, interactive=include_history)
+        if include_history:
+            with self._history_lock:
+                self._history.append({"role": "user", "content": text})
+                self._history = self._history[-max(2, CONTEXT_WINDOW_TURNS * 2 - 1):]
+            self._record_answer(text, reply, held, store_turn)
+            if store_turn and reply and not held.get("escalation_id"):
+                self._store_async(text, reply)
+        return reply
+
     def reset_context(self) -> None:
         with self._history_lock:
             self._history.clear()
@@ -3336,11 +3448,14 @@ class AikoThink:
     def last_turn(self) -> tuple[str, str] | None:
         with self._history_lock:
             history_snapshot = list(self._history)
-        users = [m["content"].strip() for m in history_snapshot if m.get("role") == "user" and (m.get("content") or "").strip()]
-        assistants = [m["content"].strip() for m in history_snapshot if m.get("role") == "assistant" and (m.get("content") or "").strip()]
-        if not users or not assistants:
-            return None
-        return users[-1], assistants[-1]
+        for i in range(len(history_snapshot) - 1, 0, -1):
+            first, second = history_snapshot[i - 1:i + 1]
+            if first.get("role") == "user" and second.get("role") == "assistant":
+                user = (first.get("content") or "").strip()
+                reply = (second.get("content") or "").strip()
+                if user and reply:
+                    return user, reply
+        return None
 
     def set_reasoning(self, enabled: bool) -> None: self._reasoning = enabled
 
@@ -3422,7 +3537,8 @@ class AikoThink:
         rarely caught anything. Still available for any caller that
         genuinely needs to block until writes are flushed (e.g. shutdown).
         """
-        return self._get_memorize().wait_for_writes(timeout=timeout)
+        mem = self._get_memorize()
+        return mem is None or mem.wait_for_writes(timeout=timeout)
 
     def prewarm_caches(self) -> None:
         """Warm both semantic caches used by first-turn routing/capability
@@ -4530,6 +4646,9 @@ class AikoThink:
                 with self._active_users_lock:
                     return bool(self._active_user_ids)
             mem = self._get_memorize()
+            if mem is None:
+                ctx.set(outputs={"skipped": "memory unavailable"})
+                return
             mem.queue_write(
                 user_input,
                 response_text,

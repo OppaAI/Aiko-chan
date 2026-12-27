@@ -391,14 +391,8 @@ class ConscienceCircuitCore:
         if decision == REFUSE and not self._strong_refusal_evidence(
             retrieved, slm_result, layers
         ):
-            # A lexical-only refusal with no trigger-strength hit is
-            # scrupulosity, not conscience: no literal prohibition fired and
-            # no model ever read the norms, so the "severe reading" is a
-            # guess built from embedding neighbours. Default-closed still
-            # holds — the turn goes to a human (L4) instead of refusing
-            # outright, and an unanswered escalation still resolves to
-            # refuse. Trigger-level hits, SLM agreement, and deliberated
-            # verdicts refuse exactly as before.
+            # A model can confirm a noisy semantic hit. Weak evidence goes
+            # to human review even on agreement. Unanswered requests close.
             decision = ESCALATE
             why = (
                 "negative reading rests on weak retrieval alone "

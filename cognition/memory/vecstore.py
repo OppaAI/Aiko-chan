@@ -228,6 +228,7 @@ class HarrierEmbedder:
         # Corrupt or obsolete cache lines are disposable; never allocate an
         # unbounded line from an old cache or accept untagged model geometry.
         line_limit = 1024 * 1024
+        retained = sum(len(value) for value in cache.values())
         while line := stream.readline(line_limit + 1):
             if len(line) > line_limit:
                 while line and not line.endswith(b"\n"):
@@ -244,9 +245,13 @@ class HarrierEmbedder:
                     continue  # old unredacted cache entries must not be reused
                 vec = self._validated_batch(entry["vector"], len(texts))
                 key = self._embedding_key(texts)
-                cache.pop(key, None)
+                previous = cache.pop(key, None)
+                if previous is not None:
+                    retained -= len(previous)
                 cache[key] = vec
-                self._trim_vector_cache(cache, self._DISK_CACHE_MAX)
+                retained += len(vec)
+                while cache and retained > self._DISK_CACHE_MAX:
+                    retained -= len(cache.pop(next(iter(cache))))
             except (ValueError, TypeError, KeyError, AttributeError):
                 continue
 
@@ -573,7 +578,7 @@ def ensure_vec0_cosine_metric(conn: sqlite3.Connection) -> list[str]:
     return migrated
 
 
-_WORD_RE = re.compile(r"[A-Za-z0-9_./:-]+")
+_WORD_RE = re.compile(r"[\w./:-]+")
 _STOPWORDS = frozenset({
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
     "do", "does", "did", "how", "what", "who", "when", "where", "why",
@@ -598,6 +603,52 @@ def fts_or_query(text: str, *, max_terms: int = 16) -> str | None:
         if len(term) >= 2 and term.casefold() not in _STOPWORDS:
             terms.append(f'"{term}"')
     return " OR ".join(terms[:max_terms]) or None
+
+
+_RECALL_FILLER = frozenset({
+    "me", "my", "mine", "our", "ours", "your", "you", "his", "her", "their",
+    "am", "tell", "say", "said", "know", "remember", "recall", "remind",
+    "which", "whom", "whose", "would", "have", "has", "had", "call",
+    "please", "again", "anything", "something", "aiko", "oppa", "oppaai",
+})
+
+
+def memory_fts_query(text: str) -> str | None:
+    """Match content words even when the user asks a whole question."""
+    words = dict.fromkeys(re.findall(r"\w+", (text or "").casefold()))
+    terms = [w for w in words if w not in _RECALL_FILLER]
+    # Match ordinary inflections without rebuilding existing FTS indexes.
+    # Only add literal words, never raw FTS operators or a wildcard.
+    for w in tuple(terms):
+        if w.isascii() and w.isalpha() and len(w) >= 7 and w.endswith("ing"):
+            terms.append(w[:-3])
+        elif w.isascii() and w.isalpha() and len(w) >= 6 and w.endswith("ies"):
+            terms.append(w[:-3] + "y")
+    return fts_or_query(" ".join(dict.fromkeys(terms)))
+
+
+def memory_similarities(rows) -> dict:
+    """Keep meaningful cosine matches, including a separated paraphrase.
+
+    A nearest neighbour always exists in a nonempty store. Rank alone cannot
+    tell an unrelated query from a strong match. Lexical and graph recall
+    remain independent of this floor.
+    """
+    if not rows:
+        return {}
+    floor = env_float("MEMORY_VECTOR_MIN_SIMILARITY", 0.62)
+    scores = {row["id"]: 1.0 - float(row["dist"]) for row in rows if row["dist"] is not None}
+    if floor <= 0:
+        return scores
+    # When several weak neighbours are nearly tied, prefer abstention.
+    best = list(scores.values())[:2]
+    if len(best) == 2:
+        if best[0] - best[1] < 0.075:
+            floor = min(1.0, floor + 0.12)
+        # Prevent a single strong hit pulling a tail of weak neighbours
+        # into the prompt. Independent lexical evidence still qualifies.
+        floor = max(floor, best[0] - 0.055)
+    return {mid: value for mid, value in scores.items() if value >= floor}
 
 
 def rrf_score(item_id: str, rank_knn: dict[str, int], rank_fts: dict[str, int], *, k: int) -> float:

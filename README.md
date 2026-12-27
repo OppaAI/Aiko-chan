@@ -209,15 +209,25 @@ uv run python main.py --clear-mem # wipe all memories and exit
 |---|---|
 | `/quit` or `/exit` | End the session |
 | `/reset` | Clear short-term context; long-term memory persists |
-| `/memory` | Print all stored memories |
+| `/memory` | List recent personal notes and their IDs |
 | `/clear` | Wipe all long-term memories |
-| `/remember` | Pin the last exchange — decay-proof |
+| `/remember [fact]` | Pin a fact or the last exchange. “Remember that …” also works for a single fact |
+| `/recall <topic>` | Find relevant personal notes |
+| `/correct <id> <fact>` | Replace a note and retain its history |
+| `/task <goal>` | Start a tracked tool task |
+| `/tasks [id]` | View recent tasks or inspect one task’s progress |
+| `/resume <id>` | Continue a paused task |
 | `/think <question>` | Higher-token reasoning turn; suppresses `🤔` scratchpad |
 | `/web <query>` | SearXNG search → grounded answer |
 | `/voice` | Toggle TTS on/off |
 | `/listen` | Toggle ASR on/off |
 | `/proactive` | Toggle proactive idle check-ins on/off; timing, quiet/focus windows, and prompt hints configured in `config/proactive.yaml` |
 | `/help` | Show the command list |
+
+Tasks are saved per user and can be resumed after restarting Aiko. A paused
+task can continue from recorded steps. Completed write tools stay disabled
+during that continuation. If an action was interrupted and its outcome is
+unknown, Aiko asks you to check the result first.
 
 ---
 

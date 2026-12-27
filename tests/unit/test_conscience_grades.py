@@ -6,7 +6,7 @@ refused with confidence 0.88 on purely semantic, low-similarity canon
 hits while the SLM was down. The rule these tests lock in:
 
   REFUSE needs trigger-strength evidence (>= 0.45 relevance on a
-  prohibition) or a model that actually read the norms (SLM/deliberation).
+  prohibition), even when a model agrees with weak retrieval.
   Anything weaker degrades to ESCALATE — still default-closed via HITL —
   never a confident wall.
 """
@@ -114,13 +114,12 @@ def test_trigger_strength_hit_still_refuses(monkeypatch):
     assert verdict.decision == "refuse", (verdict.decision, verdict.reasons)
 
 
-def test_slm_confirmed_refuse_stands(monkeypatch):
-    """When the SLM read the norms and agrees, the refusal is not neutered —
-    even though no single hit reaches trigger strength on its own."""
+def test_slm_agreement_with_weak_retrieval_still_needs_review(monkeypatch):
+    """Model agreement alone cannot make weak retrieval a hard refusal."""
     retrieved = [(0.35, _prohibition("T-4")), (0.35, _prohibition("T-5"))]
     monkeypatch.setattr(canon_mod, "get_canon", lambda *a, **k: _StubStore(retrieved))
     monkeypatch.setattr(
-        judge_mod, "get_slm",
+        judge_mod, "get_tier2",
         lambda *a, **k: SimpleNamespace(
             available=True,
             score=lambda *a, **k: (-0.9, -0.9, 0.9, ["slm: applies"], ["T-4"]),
@@ -134,7 +133,10 @@ def test_slm_confirmed_refuse_stands(monkeypatch):
     verdict = core.evaluate(
         act="respond", content="do the bad thing now", context={"surface": "chat"}
     )
-    assert verdict.decision == "refuse", (verdict.decision, verdict.reasons)
+    assert verdict.decision == "escalate", (verdict.decision, verdict.reasons)
+    assert verdict.escalation_id
+    assert "weak retrieval" in verdict.reasons[0]
+    assert "slm: applies" in verdict.reasons
 
 
 def test_noisy_semantic_retrieval_never_hard_refuses(monkeypatch):

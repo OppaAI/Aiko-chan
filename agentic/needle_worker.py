@@ -22,7 +22,7 @@ import sys
 from typing import Any
 
 
-DEFAULT_WEIGHTS = "/home/oppa-ai/Aiko-chan/models/needle3.cact"
+DEFAULT_WEIGHTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "needle3.cact")
 
 
 def send(payload: dict[str, Any]) -> None:
@@ -64,7 +64,11 @@ def main() -> int:
             key = json.dumps(schemas, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
             try:
                 if agent is None or key != schemas_key:
-                    agent = Needle(tools=schemas, weights=args.weights)
+                    if agent is not None:
+                        agent.close()
+                        agent = None
+                    # Keep the model warm, never another user's conversation.
+                    agent = Needle(tools=schemas, weights=args.weights, stateless=True)
                     schemas_key = key
                 response = agent.complete(prompt)
                 send({"ok": True, "response": response})

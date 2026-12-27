@@ -218,3 +218,63 @@ def test_vector_floor_keeps_separated_paraphrase_and_rejects_weak_ties(monkeypat
     assert not memory_similarities(rows)
     rows[1]["dist"] = 0.50
     assert list(memory_similarities(rows)) == ["a"]
+
+
+def test_conversational_note_correction_updates_recall_and_direct_answer(mem):
+    from cognition.memory.commands import answer_pinned_fact
+
+    owner = SimpleNamespace(_get_memorize=lambda: mem)
+
+    def ask(text, uid="reader"):
+        request = memory_request(text)
+        assert request is not None
+        return answer_memory_request(owner, request, uid)
+
+    old = mem.remember("My spare sensor is behind the green book.")
+    assert "green book" in ask("What do you remember about my spare sensor?")
+    unrelated = mem.remember("My green book is in the workshop.")
+    correction = (
+        "Aiko, please update your note from “My spare sensor is behind the green book.” "
+        "to “My spare sensor is now under the blue tray.”"
+    )
+    assert "signed in" in ask(correction, "another")
+    assert mem.resolve_memory_id(old[:8]) == old
+    no_match = 'Update your note from "My spare sensor" to "My spare sensor is in a box."'
+    assert "couldn’t match" in ask(no_match)
+    assert "updated" in ask(correction)
+    assert mem.resolve_memory_id(old[:8]) is None
+    assert mem.resolve_memory_id(unrelated[:8]) == unrelated
+    recalled = ask("Aiko, what do you remember about my spare sensor?")
+    assert "under the blue tray" in recalled
+    assert "behind the green book" not in recalled
+    assert answer_pinned_fact(mem, "Where is my spare sensor?", "reader") == (
+        "🙂: Your spare sensor is now under the blue tray."
+    )
+    assert "couldn’t match" in ask(correction)
+    reopened = memorize.AikoMemorize(silent=True)
+    try:
+        assert answer_pinned_fact(reopened, "Where is my spare sensor?", "reader") == (
+            "🙂: Your spare sensor is now under the blue tray."
+        )
+    finally:
+        reopened.close()
+
+
+def test_conversational_correction_requires_one_private_current_pin(mem):
+    owner = SimpleNamespace(_get_memorize=lambda: mem)
+    quote = "My favorite mug is white."
+    request = memory_request(f'Update your note from "{quote}" to "My favorite mug is blue."')
+    mem.add_raw(quote, pinned=False)
+    assert "couldn’t match" in answer_memory_request(owner, request, "reader")
+    first = mem.remember(quote)
+    with mem._conn:
+        mem._conn.execute("UPDATE memories SET text_hash=NULL WHERE id=?", (first,))
+    assert mem.resolve_pinned_note(quote) == first
+    other = mem.remember("My favorite mug is gray.")
+    second = mem.supersede_exact(other, quote)
+    assert second and first != second
+    assert "couldn’t match" in answer_memory_request(owner, request, "reader")
+    assert mem.resolve_memory_id(first[:8]) == first
+    assert mem.resolve_memory_id(second[:8]) == second
+    assert memory_request(f'Update your note from "{quote}" to "My favorite mug is blue."?') is None
+    assert memory_request(f'Update your note from "{quote}" to "My favorite mug is blue." and tell me a story') is None

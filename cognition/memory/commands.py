@@ -11,6 +11,16 @@ _REQUEST = re.compile(
     r"^(?:hey\s+)?(?:aiko[\s,]+)?(?:please\s+)?remember\s+(?:that\s+|this\s*:\s*)(.+)$",
     re.IGNORECASE,
 )
+_ADDRESS = r"(?:hey\s+)?(?:aiko[\s,]+)?"
+_NOTE_UPDATE = re.compile(
+    _ADDRESS + r'(?:please\s+)?update (?:your|my) note from ["“](?P<old>[^"“”\r\n]+)["”]'
+    r' to ["“](?P<new>[^"“”\r\n]+)["”][.!]?',
+    re.IGNORECASE,
+)
+_NOTE_RECALL = re.compile(
+    _ADDRESS + r"what do you remember about (?P<topic>[^?？\r\n]+)[?？]?",
+    re.IGNORECASE,
+)
 _COMMANDS = frozenset({"/remember", "/memory", "/recall", "/correct"})
 _FACT_QUESTION = re.compile(
     r"^(?:aiko[, ]+)?(?:(?:what (?:did i (?:name|call)|do i call) my )|"
@@ -59,7 +69,7 @@ def answer_pinned_fact(mem, text: str, user_id: str) -> str | None:
         if naming:
             answers.add(f"😊: You named your {topic} {value}.")
         elif re.search(r"\bwhere\b", question, re.I) and not re.match(
-            r"(?:in|on|at|under|beside|behind|near|inside|outside|above|below|next to)\b", value, re.I
+            r"(?:now )?(?:in|on|at|under|beside|behind|near|inside|outside|above|below|next to)\b", value, re.I
         ):
             continue
         else:
@@ -68,13 +78,20 @@ def answer_pinned_fact(mem, text: str, user_id: str) -> str | None:
 
 
 def memory_request(text: str) -> tuple[str, str] | None:
-    """Recognize a complete command or a standalone request to remember a fact."""
+    """Recognize explicit memory controls and standalone note requests."""
     parts = (text or "").strip().split(maxsplit=1)
     if not parts:
         return None
     command = parts[0].casefold()
     if command in _COMMANDS:
         return command, parts[1].strip() if len(parts) == 2 else ""
+    if _NOTE_UPDATE.fullmatch(text.strip()):
+        return "update_quoted_note", text.strip()
+    recall = _NOTE_RECALL.fullmatch(text.strip())
+    if recall:
+        topic = recall["topic"].strip().rstrip(".!").strip()
+        if topic and not re.search(r"\b(?:and (?:then |also )?(?:can you|tell me|please)|remind me to)\b", topic, re.I):
+            return "/recall", topic
     match = _REQUEST.fullmatch(text.strip())
     if match and not text.rstrip().endswith(("?", "？")):
         fact = match[1].strip()
@@ -134,14 +151,24 @@ def answer_memory_request(owner, request: tuple[str, str], user_id: str) -> str:
             return "🙂: Can you split that into shorter notes? I can keep 1,200 characters at a time."
         if redact_text(arg) != arg:
             return "😟: That looks like it contains a secret. Please leave it out of my notes."
-        if command == "/correct":
-            parts = arg.split(maxsplit=1)
-            if len(parts) != 2:
-                return "🙂: Use /correct followed by the note ID and what’s true now."
-            old = mem.resolve_memory_id(parts[0], user_id=user_id)
-            if not old:
-                return "🤔: I couldn’t match that ID to one current note. Check /memory or /recall."
-            mid = mem.supersede_exact(old, parts[1], user_id=user_id)
+        if command in {"/correct", "update_quoted_note"}:
+            if command == "update_quoted_note":
+                update = _NOTE_UPDATE.fullmatch(arg)
+                if not update or not update["old"].strip() or not update["new"].strip():
+                    return "🙂: Quote both the old note and its replacement."
+                old = mem.resolve_pinned_note(update["old"], user_id=user_id)
+                if not old:
+                    return "🤔: I couldn’t match that quote to one current pinned note. Check /memory or /recall."
+                replacement = update["new"].strip()
+            else:
+                parts = arg.split(maxsplit=1)
+                if len(parts) != 2:
+                    return "🙂: Use /correct followed by the note ID and what’s true now."
+                old = mem.resolve_memory_id(parts[0], user_id=user_id)
+                if not old:
+                    return "🤔: I couldn’t match that ID to one current note. Check /memory or /recall."
+                replacement = parts[1]
+            mid = mem.supersede_exact(old, replacement, user_id=user_id)
             if mid:
                 return f"😊: I’ve updated my note. I’ll use the new detail now. ({mid[:8]})"
         elif command == "/remember":

@@ -2867,6 +2867,22 @@ class AikoMemorize:
             ).fetchall()
         return str(rows[0]["id"]) if len(rows) == 1 else None
 
+    def resolve_pinned_note(self, text: str, user_id: str | None = None) -> str | None:
+        """Resolve a user-quoted pin by its whole text, never by similarity."""
+        uid = self._resolve_user_id(user_id)
+        backend = self._mem
+        text = text.strip()
+        if not text or redact_text(text) != text:
+            return None
+        with backend._db_lock:
+            rows = backend._conn.execute(
+                "SELECT id FROM memories WHERE user_id=? AND pinned=1 "
+                "AND COALESCE(status,'active')='active' AND valid_to IS NULL "
+                "AND (text_hash=? OR (text_hash IS NULL AND memory=? COLLATE NOCASE)) LIMIT 2",
+                (uid, _exact_text_hash(text), text),
+            ).fetchall()
+        return str(rows[0]["id"]) if len(rows) == 1 else None
+
     def matching_pins(self, phrase: str) -> list[str]:
         """A narrow, lexical shortcut for exact questions about explicit notes."""
         backend = self._mem

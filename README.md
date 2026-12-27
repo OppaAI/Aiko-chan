@@ -224,6 +224,10 @@ uv run python main.py --clear-mem # wipe all memories and exit
 | `/proactive` | Toggle proactive idle check-ins on/off; timing, quiet/focus windows, and prompt hints configured in `config/proactive.yaml` |
 | `/help` | Show the command list |
 
+Ask “What do you remember about my bike?” to look up saved notes. To replace
+a pinned note, say `Aiko, update your note from "My bike is copper." to "My bike is yellow."`
+Aiko updates it when the old quote identifies exactly one active pinned note.
+
 Tasks are saved per user and can be resumed after restarting Aiko. A paused
 task can continue from recorded steps. Completed write tools stay disabled
 during that continuation. If an action was interrupted and its outcome is

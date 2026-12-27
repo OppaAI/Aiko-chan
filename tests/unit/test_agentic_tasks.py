@@ -233,6 +233,7 @@ def test_clarify_before_writing_and_resume_with_answer(monkeypatch, loop):
         result = ag.run_agentic_chat(loop, run.request(), task_run=run)
         tid = run.id
         assert "What should the note say?" in result
+        assert "My answer to your task question is" in result
         assert run.status == "waiting for answer"
     with pytest.raises(TaskUnavailable, match="What should the note say"):
         with open_task("rowan", resume=tid):
@@ -306,3 +307,33 @@ def test_resume_saves_the_supplied_note_text_verbatim(monkeypatch, loop, tmp_pat
         saved = list((tmp_path / "work" / "notes").glob("*.md"))
         assert len(saved) == 1
         assert saved[0].read_text(encoding="utf-8") == answer
+
+
+def test_conversational_answer_refuses_to_choose_between_waiting_tasks():
+    for goal in ("Make a shopping list", "Plan the picnic"):
+        with open_task("rowan", goal=goal) as run:
+            run.ask("Which day?")
+    with pytest.raises(TaskUnavailable, match="answers on several tasks"):
+        with open_task("rowan", resume="", answer="Friday"):
+            pytest.fail("answer was attached to an arbitrary task")
+    assert task_overview("rowan").count("waiting for answer") == 2
+    with pytest.raises(TaskUnavailable, match="don’t have a task question"):
+        with open_task("another", resume="", answer="Friday"):
+            pytest.fail("answer leaked across owners")
+
+
+def test_task_recap_reports_only_verified_artifacts_and_uncertain_state():
+    from agentic.tasks import task_recap
+
+    assert "don’t have" in task_recap("rowan")
+    with open_task("rowan", goal="Make a packing note") as run:
+        run.before_write("save_note")
+        run.record(ag.ToolResult(True, "save_note", {}, '{"path":"notes/packing.md","body":"private"}'), write=True)
+        run.finish(True)
+    recap = task_recap("rowan")
+    assert "We finished" in recap and "notes/packing.md" in recap and "private" not in recap
+    assert "packing" not in task_recap("another")
+    with open_task("rowan", goal="Write another note") as run:
+        run.before_write("save_note")
+    recap = task_recap("rowan")
+    assert "couldn’t verify" in recap and "continue my task" not in recap

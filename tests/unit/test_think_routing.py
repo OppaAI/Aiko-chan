@@ -573,3 +573,48 @@ def test_route_does_not_reuse_classifier_embedding_for_memory(monkeypatch):
     monkeypatch.setattr(think, 'chat', chat)
     assert think.route('tell me about my project') == 'answer'
     assert instructions == [think_module._QUERY_INSTRUCT]
+
+
+def test_conversation_recaps_and_answers_a_saved_task_without_an_id(monkeypatch, tmp_path):
+    from agentic.tasks import open_task
+    from cognition.attention import EdgeCognitiveState
+    from cognition.conscience import hooks
+
+    monkeypatch.setenv("USER_SPACE_ROOT", str(tmp_path / "users"))
+    monkeypatch.setattr(think_module, "current_user_id", lambda: "alice")
+    monkeypatch.setattr(think_module, "_AGENTIC_MODE_ON", True)
+    monkeypatch.setattr(EdgeCognitiveState, "should_attempt", lambda *a, **kw: (True, "test", "proceed"))
+    gated = []
+
+    def gate(**kwargs):
+        gated.append(kwargs["user_input"])
+        return "allow", "", ""
+
+    monkeypatch.setattr(hooks, "gate_respond", gate)
+    with open_task("alice", goal="Plan the picnic") as task:
+        task.ask("Which park?")
+        task_id = task.id
+    with open_task("alice", goal="Check the weather"):
+        pass
+    with open_task("bob", goal="Private travel plan") as task:
+        task.ask("Which station?")
+
+    think = _bare_think()
+    think._client = None
+    monkeypatch.setattr(think, "_finalize_response", lambda raw, reply, **kw: reply)
+
+    assert "Check the weather" in think.route("Aiko, where did we leave off?")
+    seen = []
+
+    def run(request, *, task_run, **kwargs):
+        assert task_run.id == task_id
+        assert "Which park?" in request
+        assert "Queen Elizabeth Park." in request
+        assert "Private travel plan" not in request
+        seen.append(request)
+        return "Okay, I’ll use Queen Elizabeth Park."
+
+    monkeypatch.setattr(think, "agentic_chat", run)
+    assert not seen
+    assert "Okay" in think.route("My answer to your task question is Queen Elizabeth Park.")
+    assert gated[-1] == seen[0]

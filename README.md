@@ -230,7 +230,10 @@ during that continuation. If an action was interrupted and its outcome is
 unknown, Aiko asks you to check the result first.
 
 If Aiko needs a detail, she asks one question and saves it under the task ID.
-Reply with `/resume <id> <answer>` to supply the detail and continue the same goal,
+Ask “Where did we leave off?” for a recap from Aiko’s saved task records.
+If exactly one task is waiting for an answer, reply “My answer to your task
+question is …” to continue it without looking up its ID.
+Reply with `/resume <id> <answer>` to supply the detail for a specific task,
 including after a restart.
 
 ---

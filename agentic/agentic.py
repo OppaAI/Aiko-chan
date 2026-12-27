@@ -2912,8 +2912,7 @@ def _run_agentic_chat_inner(
             except (ValueError, KeyError, TypeError):
                 question = ""
             if question:
-                task_run.ask(question)
-                final_text = f"🤔: {question}\nYou can answer with /resume {task_run.id} followed by your answer."
+                final_text = task_run.ask(question)
                 interrupted = True
                 break
             for call in msg.tool_calls:

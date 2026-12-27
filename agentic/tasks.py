@@ -38,6 +38,10 @@ _ASK_FIRST = re.compile(
     r"\bask me for (?P<detail>[^.!?\n]{2,85}?) before (?:you |starting\b|creating\b|doing\b|continuing\b)",
     re.I,
 )
+_TASK_ANSWER = re.compile(
+    r"^(?:(?:hey\s+)?aiko[, ]+)?my answer to (?:your|the) task question is[,:]?\s+(.+)$",
+    re.I | re.S,
+)
 _NOTE_QUESTION = "What would you like the note to say?"
 _NOTE_TEXT_REQUEST = re.compile(
     r"^(?:please )?(?:save|write|create) (?:a )?note (?:titled|called|named) "
@@ -66,6 +70,26 @@ def _open(uid):
 
 def _safe(text, limit):
     return " ".join(redact_text(str(text)).split())[:limit].replace("<", "‹").replace(">", "›")
+
+
+def task_request(text: str) -> tuple[str, str] | None:
+    """Recognize explicit task commands and a few unambiguous follow-ups."""
+    text = text.strip()
+    parts = text.split(maxsplit=1)
+    if not parts:
+        return None
+    command = parts[0].casefold()
+    if command in {"/task", "/tasks", "/resume"}:
+        return command, parts[1].strip() if len(parts) == 2 else ""
+    phrase = " ".join(text.casefold().rstrip(".!?").split())
+    phrase = re.sub(r"^(?:hey )?aiko[, ]+", "", phrase)
+    if phrase in {"continue my task", "resume my task"}:
+        return "/resume", ""
+    if phrase in {"where did we leave off", "what were we working on", "what tasks are still open"}:
+        return "recap", ""
+    if match := _TASK_ANSWER.fullmatch(text):
+        return "answer", match[1].strip()
+    return None
 
 
 def first_question(goal: str) -> str:
@@ -126,10 +150,12 @@ class TaskRun:
                     (self.id, self.uid, self.question, json.dumps(self.answers, ensure_ascii=False)),
                 )
 
-    def ask(self, question: str) -> None:
+    def ask(self, question: str) -> str:
         self.question = question
         self.status = "waiting for answer"
         self.save()
+        return (f"🤔: {question}\nYou can reply with “My answer to your task question is …” "
+                f"or use /resume {self.id} followed by your answer.")
 
     def request(self) -> str:
         if not self.answers:
@@ -206,10 +232,21 @@ def open_task(uid: str, *, goal: str = "", resume: str | None = None, answer: st
             raise TaskUnavailable("I’m still working on a task for you. Please check /tasks.") from None
         with closing(_open(uid)) as db:
             if resume == "":
-                candidates = db.execute(
-                    "SELECT id FROM tasks WHERE owner=? AND status!='done' ORDER BY updated DESC LIMIT 2",
-                    (uid,),
-                ).fetchall()
+                if answer:
+                    candidates = db.execute(
+                        "SELECT id FROM tasks WHERE owner=? AND status='waiting for answer' "
+                        "ORDER BY updated DESC LIMIT 2", (uid,),
+                    ).fetchall()
+                    if not candidates:
+                        raise TaskUnavailable("I don’t have a task question waiting for an answer.")
+                    if len(candidates) > 1:
+                        raise TaskUnavailable("I’m waiting for answers on several tasks. "
+                                              "Use /tasks to find the question, then /resume with its ID and your answer.")
+                else:
+                    candidates = db.execute(
+                        "SELECT id FROM tasks WHERE owner=? AND status!='done' ORDER BY updated DESC LIMIT 2",
+                        (uid,),
+                    ).fetchall()
                 if not candidates:
                     raise TaskUnavailable("I don’t have an unfinished task for you. Start one with /task.")
                 if len(candidates) > 1:
@@ -290,6 +327,55 @@ def task_overview(uid, task_id=""):
         if question and status == "waiting for answer":
             lines.append(f"  {question}")
     return "\n".join(lines)
+
+
+def task_recap(uid: str) -> str:
+    """Read saved task state without resuming or inferring any completed work."""
+    if not _path(uid).exists():
+        return "🙂: I don’t have any tracked tasks for us yet."
+    with closing(_open(uid)) as db:
+        rows = db.execute(
+            "SELECT t.id,t.goal,t.status,t.steps,t.pending,d.question FROM tasks t "
+            "LEFT JOIN task_dialogue d ON d.task_id=t.id AND d.owner=t.owner "
+            "WHERE t.owner=? AND t.status!='done' ORDER BY t.updated DESC LIMIT 4", (uid,),
+        ).fetchall()
+        if not rows:
+            row = db.execute(
+                "SELECT goal,steps FROM tasks WHERE owner=? AND status='done' ORDER BY updated DESC LIMIT 1",
+                (uid,),
+            ).fetchone()
+            if not row:
+                return "🙂: I don’t have any tracked tasks for us yet."
+            goal, steps = row
+            receipt = _last_artifact(steps)
+            return f"🙂: We finished “{_safe(goal, 150)}.”" + receipt + " There are no open tracked tasks."
+
+    if len(rows) > 1:
+        lines = ["🙂: We have a few tasks open."]
+        lines.extend(f"• {_safe(goal, 120)} ({mid}, {_safe(status, 40)})"
+                     for mid, goal, status, *_ in rows[:3])
+        lines.append("Use /tasks to see more tasks and their status.")
+        return "\n".join(lines)
+
+    mid, goal, status, steps, pending, question = rows[0]
+    intro = f"🙂: We were working on “{_safe(goal, 150)}.”"
+    if pending or status == "check":
+        return intro + " I couldn’t verify the last action. Use /tasks " + mid + " to see the record."
+    if status == "approval":
+        return intro + " I’m waiting for your approval before I can continue."
+    if status == "waiting for answer" and question:
+        return (intro + f" I asked, “{_safe(question, 180)}” "
+                "You can reply with “My answer to your task question is …”")
+    if status == "working":
+        return intro + " The last checkpoint shows it was in progress. Say “continue my task” when you’re ready."
+    return intro + _last_artifact(steps) + " Say “continue my task” when you’re ready."
+
+
+def _last_artifact(steps: str) -> str:
+    for step in reversed(json.loads(steps)):
+        if step.get("ok") and step.get("path"):
+            return f" The last saved artifact was {_safe(step['path'], 160)}."
+    return ""
 
 
 def record_approval(uid, code, result):

@@ -1512,19 +1512,18 @@ class AikoThink:
                 # agentic/webchat/localchat classification entirely rather than
                 # competing with them. See module docstring "Deep-think mode".
                 from cognition.memory.commands import answer_memory_request, answer_pinned_fact, memory_request
+                from agentic.tasks import task_request
                 note_request = memory_request(user_input)
-                command, _, argument = user_input.strip().partition(" ")
-                if user_input.strip().rstrip(".!?").casefold() in {"continue my task", "resume my task"}:
-                    command, argument = "/resume", ""
-                if command.casefold() in {"/task", "/tasks", "/resume"}:
+                tracked_request = task_request(user_input)
+                if tracked_request:
                     _verdict, _text = self._apply_gate_verdict(
                         *self._collect_inbound_gate(_gate_future, user_input, user_id),
                         user_input=user_input, user_id=user_id, token_callback=token_callback,
                         system_note=system_note, route_t0=_route_t0)
                     if _verdict == "return":
                         return _text
-                    return self._task_command(command.casefold(), argument.strip(), user_id, user_input,
-                                              token_callback, _text, gate_result, _route_t0)
+                    return self._task_command(*tracked_request, user_id, user_input, token_callback,
+                                              _text, gate_result, _route_t0)
                 pinned = None if note_request or system_note else answer_pinned_fact(_mem_for_gate, user_input, user_id)
                 if note_request or pinned:
                     _verdict, _text = self._apply_gate_verdict(
@@ -2647,7 +2646,7 @@ class AikoThink:
         )
 
     def _task_command(self, command, argument, uid, raw, callback, system_note, gate, started):
-        from agentic.tasks import TaskUnavailable, first_question, open_task, task_overview
+        from agentic.tasks import TaskUnavailable, first_question, open_task, task_overview, task_recap
         from cognition.conscience import hooks
 
         def reply(text):
@@ -2656,15 +2655,21 @@ class AikoThink:
         try:
             if command == "/tasks":
                 return reply(task_overview(uid, argument.lower()))
+            if command == "recap":
+                return reply(task_recap(uid))
             if not _AGENTIC_MODE_ON:
                 return reply("🙂: Tool use is turned off right now. I can still talk through a plan with you.")
-            parts = argument.split(maxsplit=1)
-            options = ({"resume": parts[0].lower() if parts else "", "answer": parts[1] if len(parts) > 1 else ""}
-                       if command == "/resume" else {"goal": argument})
+            if command == "answer":
+                options = {"resume": "", "answer": argument}
+            elif command == "/resume":
+                parts = argument.split(maxsplit=1)
+                options = {"resume": parts[0].lower() if parts else "",
+                           "answer": parts[1] if len(parts) > 1 else ""}
+            else:
+                options = {"goal": argument}
             with open_task(uid, **options) as run:
                 if not run.resumed and (question := first_question(run.goal)):
-                    run.ask(question)
-                    return reply(f"🤔: {question}\nYou can answer with /resume {run.id} followed by your answer.")
+                    return reply(run.ask(question))
                 request = run.request()
                 if run.resumed:
                     # Evaluate the actual stored request again under the current

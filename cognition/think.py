@@ -2646,7 +2646,7 @@ class AikoThink:
         )
 
     def _task_command(self, command, argument, uid, raw, callback, system_note, gate, started):
-        from agentic.tasks import TaskUnavailable, first_question, open_task, task_overview, task_recap
+        from agentic.tasks import TaskUnavailable, first_question, open_task, resolve_task, task_overview, task_recap
         from cognition.conscience import hooks
 
         def reply(text):
@@ -2657,6 +2657,11 @@ class AikoThink:
                 return reply(task_overview(uid, argument.lower()))
             if command == "recap":
                 return reply(task_recap(uid))
+            if command == "/resolve-task":
+                parts = argument.lower().split()
+                if len(parts) != 2:
+                    raise TaskUnavailable("Use /resolve-task followed by the task ID and completed or not-run.")
+                return reply(resolve_task(uid, *parts))
             if not _AGENTIC_MODE_ON:
                 return reply("🙂: Tool use is turned off right now. I can still talk through a plan with you.")
             if command == "answer":

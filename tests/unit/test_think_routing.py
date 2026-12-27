@@ -618,3 +618,26 @@ def test_conversation_recaps_and_answers_a_saved_task_without_an_id(monkeypatch,
     assert not seen
     assert "Okay" in think.route("My answer to your task question is Queen Elizabeth Park.")
     assert gated[-1] == seen[0]
+
+
+def test_route_records_interrupted_outcome_without_executing_tools(monkeypatch, tmp_path):
+    from agentic.tasks import open_task, task_overview
+    from cognition.attention import EdgeCognitiveState
+    from cognition.conscience import hooks
+
+    monkeypatch.setenv("USER_SPACE_ROOT", str(tmp_path / "users"))
+    monkeypatch.setattr(think_module, "current_user_id", lambda: "alice")
+    monkeypatch.setattr(EdgeCognitiveState, "should_attempt", lambda *a, **kw: (True, "test", "proceed"))
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: ("allow", "", ""))
+    with open_task("alice", goal="Save a picnic note") as task:
+        task_id = task.id
+        task.before_write("save_note")
+    think = _bare_think()
+    monkeypatch.setattr(think, "_finalize_response", lambda raw, reply, **kw: reply)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("recording an outcome must not dispatch tools")
+
+    monkeypatch.setattr(think, "agentic_chat", unexpected)
+    assert "I recorded your confirmation" in think.route(f"/resolve-task {task_id} completed")
+    assert "confirmed by you (completed)" in task_overview("alice", task_id)

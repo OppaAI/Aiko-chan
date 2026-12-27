@@ -337,3 +337,49 @@ def test_task_recap_reports_only_verified_artifacts_and_uncertain_state():
         run.before_write("save_note")
     recap = task_recap("rowan")
     assert "couldn’t verify" in recap and "continue my task" not in recap
+
+
+@pytest.mark.parametrize("outcome", ["completed", "not-run"])
+def test_resolution_keeps_evidence_and_controls_replay(outcome):
+    from agentic.tasks import resolve_task
+
+    with open_task("rowan", goal="Save the note") as run:
+        tid = run.id
+        run.before_write("save_note")
+        with pytest.raises(TaskUnavailable, match="still working"):
+            resolve_task("rowan", tid, outcome)
+
+    with pytest.raises(TaskUnavailable, match="find"):
+        resolve_task("another", tid, outcome)
+
+    report = resolve_task("rowan", tid, outcome)
+    assert f"/resume {tid}" in report
+    assert f"confirmed by you ({outcome})" in task_overview("rowan", tid)
+    with pytest.raises(TaskUnavailable, match="no unverified"):
+        resolve_task("rowan", tid, outcome)
+    with open_task("rowan", resume=tid) as run:
+        assert run.completed_writes == ({"save_note"} if outcome == "completed" else set())
+        assert run.steps[-1]["user_verified"] == outcome
+        assert not run.pending and not run.approval
+
+
+def test_resolving_an_unknown_write_cannot_resolve_an_approval():
+    from agentic.tasks import resolve_task
+
+    with open_task("rowan", goal="Save a note") as run:
+        tid = run.id
+        run.before_write("save_note")
+        run.record(ag.ToolResult(False, "save_note", {}, '{"run_id":"run-ab12cd"}',
+                                 error_type="needs_approval"), write=True)
+    with pytest.raises(TaskUnavailable, match="no unverified"):
+        resolve_task("rowan", tid, "completed")
+    assert "run-ab12cd" in task_overview("rowan", tid)
+
+
+def test_task_list_keeps_older_open_work_visible():
+    with open_task("rowan", goal="Plan a picnic") as run:
+        tid = run.id
+    for i in range(9):
+        with open_task("rowan", goal=f"Completed item {i}") as run:
+            run.finish(True)
+    assert task_overview("rowan").splitlines()[1].startswith(f"• {tid}")

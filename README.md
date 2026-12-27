@@ -217,6 +217,7 @@ uv run python main.py --clear-mem # wipe all memories and exit
 | `/task <goal>` | Start a tracked tool task |
 | `/tasks [id]` | View recent tasks or inspect one task’s progress |
 | `/resume <id> [answer]` | Continue a paused task or answer Aiko’s question |
+| `/resolve-task <id> <outcome>` | Record an interrupted action’s outcome after checking it |
 | `/think <question>` | Higher-token reasoning turn; suppresses `🤔` scratchpad |
 | `/web <query>` | SearXNG search → grounded answer |
 | `/voice` | Toggle TTS on/off |
@@ -231,7 +232,10 @@ Aiko updates it when the old quote identifies exactly one active pinned note.
 Tasks are saved per user and can be resumed after restarting Aiko. A paused
 task can continue from recorded steps. Completed write tools stay disabled
 during that continuation. If an action was interrupted and its outcome is
-unknown, Aiko asks you to check the result first.
+unknown, Aiko asks you to check the result first. Use `/resolve-task <id> completed`
+if the action finished, or `/resolve-task <id> not-run` if it did not happen.
+Then use `/resume <id>` to continue. Recording the outcome leaves tool
+execution and approvals to the normal resume workflow.
 
 If Aiko needs a detail, she asks one question and saves it under the task ID.
 Ask “Where did we leave off?” for a recap from Aiko’s saved task records.

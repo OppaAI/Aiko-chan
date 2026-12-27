@@ -1558,7 +1558,7 @@ def run_session(ui, args) -> None:
             cmd = user_input.strip().lower()
             command = cmd.split(maxsplit=1)[0] if cmd else ""
             routed_commands = {"/remember", "/memory", "/recall", "/correct", "/think", "/web",
-                               "/task", "/tasks", "/resume"}
+                               "/task", "/tasks", "/resume", "/resolve-task"}
             if user_input.startswith('/') and command not in routed_commands and cmd not in {"/clear", "/reset"}:
 
                 if cmd in ('/quit', '/exit'):
@@ -1647,6 +1647,7 @@ def run_session(ui, args) -> None:
                         '/task <goal>             — work on a task with tools',
                         '/tasks                   — check recent task progress',
                         '/resume <id> [answer]    — continue unfinished work or answer Aiko',
+                        '/resolve-task <id> <outcome> — record completed or not-run after checking an interrupted action',
                         '/think <question>        — deep reasoning (wider recall, recency filter, evidence tags, scaffold)',
                         '/web <query>             — web search',
                         '/voice                   — toggle TTS on/off',

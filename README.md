@@ -90,6 +90,11 @@ This project currently serves as:
 - **Final-answer verification** — Self-critique and repair loop for tool outputs
 - **Scheduling & reminders** — Per-user `schedule.json` with cron-like recurrence, due announcements
 - **Workspace tools** — Safe note-taking, file reads, photo scanning under `WORKSPACE_ROOT`
+- **Declarative skills** — `skills/<name>/skill.yaml` manifests register one `skill_<name>` tool each: ordered steps over real tools with `$input`/`$last` substitution, per-skill approval gates and soft timeouts. No Python needed for a new skill
+- **Computer use** — Jetson desktop observation (screenshot) and gated actuation (click/type/key via xdotool/wtype); headless boots fail soft. Browser reading flows through crawl4ai/Playwright with accessibility-tree snapshots
+- **Proactive idle check-ins** — One gentle line after you go quiet (jittered delay, cooldown, hourly cap, quiet hours, rest note); wording via a tiny LLM completion with fixed warm fallbacks
+- **Interoception** — One cached telemetry line per turn (thermals, RAM/swap, load) mapped to a coarse felt state that biases pacing; framed as simulation, per SOUL.md
+- **Autonomy night pass** — After the nightly dream, Aiko proposes up to three small self-directed tasks from standing interests and open conversational loops; inert by design — nothing runs until you approve via `/task`
 
 ### 🌙 Nightly Dream Pipeline
 - **Midnight scheduler** — Runs automatically at configurable hour
@@ -218,6 +223,8 @@ uv run python main.py --clear-mem # wipe all memories and exit
 | `/task <goal>` | Start a tracked tool task |
 | `/tasks [id]` | View recent tasks or inspect one task’s progress |
 | `/resume <id> [answer]` | Continue a paused task or answer Aiko’s question |
+| `/resolve-task <id> <outcome>` | Record the outcome of an interrupted action |
+| `/proactive` | Toggle proactive idle check-ins for this session |
 | `/resolve-task <id> <outcome>` | Record an interrupted action’s outcome after checking it |
 | `/think <question>` | Higher-token reasoning turn; suppresses `🤔` scratchpad |
 | `/web <query>` | SearXNG search → grounded answer |
@@ -328,6 +335,11 @@ Aiko-chan/
 Full details → **[docs/ROADMAP.md](docs/ROADMAP.md)**
 
 ---
+
+## Security notes
+
+- `WEBUI_BIND_HOST` (config/interface.yaml) accepts a comma-separated listener list; `127.0.0.1,tailscale` keeps the WebUI off the LAN (remote browsers connect over Tailscale only). `0.0.0.0` restores LAN exposure.
+- `scripts/harden-jetson.sh` (run with sudo) applies the rest of the Jetson posture: SSH key-only auth, ufw (deny LAN inbound, allow OpenSSH + tailscale0), and loopback-only `llm-router.service`.
 
 ## Configuration
 

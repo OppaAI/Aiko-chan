@@ -298,13 +298,30 @@ Tauri code stays in the repo (no deletion). Revisit only if a specific desktop-o
 
 | Feature | Status |
 |---|---|
-| Scheduled independent operation | 🔲 Planned |
+| Scheduled independent operation | 🟨 Partial — nightly autonomy pass runs on the hardcoded daily job; proposals are inert until approved |
 | Background information gathering and topic discovery | 🔲 Planned |
-| Self-directed exploration of persistent interests | 🔲 Planned |
-| Autonomous conversation initiation | 🔲 Planned |
+| Self-directed exploration of persistent interests | 🟨 Partial — interests + open-loop proposals nightly (cognition/autonomy.py); self-execution (conscience-gated, budget-capped) is the next phase |
+| Autonomous conversation initiation | 🟨 Partial — proactive idle check-ins ship in the WebUI (cognition/proactive.py); discovery-driven initiation is planned |
 | Develops and evolves opinions over time | 🔲 Planned |
 | Optional social media presence | 🔲 Planned |
 | Autonomous content posting | 🔲 Planned |
+
+---
+
+## Skills layer — Phase 1 done (2026-12-27)
+
+Declarative skills live in `skills/<name>/skill.yaml`; each registers a
+`skill_<name>` tool (plus `skills_list`) with ordered steps over real tools,
+`$input`/`$last` substitution, per-skill approval, and soft timeouts. The
+Jetson desktop computer-use toolkit (screenshot/click/type/key, gated) and
+the browser reading stack (crawl4ai/Playwright + aria snapshots) are exposed
+to the agent.
+
+Phase 2 ideas, in order:
+1. `$last.field` JSON-path extraction and conditional steps.
+2. Per-skill network allowlists enforced by the agentic policy layer.
+3. ClawHub-format skill import (untrusted third-party skills) — revisit
+   NVIDIA OpenShell as the isolation runtime at that point, not before.
 
 ---
 

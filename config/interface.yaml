@@ -5,6 +5,7 @@
 
 # -- Ports and launch --
 HTTP_PORT: "8787"  # Browser WebUI HTTP port.
+WEBUI_BIND_HOST: "127.0.0.1,tailscale"  # Comma-separated listener addresses; "tailscale" = this host tailnet IP. Keeps the WebUI off the LAN (Tailscale-only); set 0.0.0.0 to restore LAN exposure.
 WS_PORT: "8765"  # Browser WebSocket bridge port.
 WEBUI_HTTPS: "1"  # Serve WebUI over HTTPS; required for microphone access from LAN hostnames.
 SSL_CERT: "/home/oppa-ai/Aiko-chan/interface/webui/.cert/aiko-cert.pem"  # Path to TLS certificate file when WEBUI_HTTPS is enabled; blank disables cert loading.

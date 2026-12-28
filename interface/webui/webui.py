@@ -64,6 +64,64 @@ _REACTIVE_GESTURE_DURATIONS = {
 }
 
 HTTP_PORT  = int(os.getenv("HTTP_PORT", "8787"))
+WEBUI_BIND_HOST = os.getenv("WEBUI_BIND_HOST", "0.0.0.0")
+
+_TAILSCALE_IP_CACHE: tuple[float, str] = (0.0, "")
+
+
+def _tailscale_ipv4() -> str:
+    """Best-effort Tailscale IPv4 for this host, cached for 300s."""
+    global _TAILSCALE_IP_CACHE
+    stamp, cached = _TAILSCALE_IP_CACHE
+    if cached and time.monotonic() - stamp < 300:
+        return cached
+    ip = ""
+    try:
+        result = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=4, check=False)
+        lines = (result.stdout or "").strip().splitlines()
+        ip = lines[0].strip() if lines and lines[0].strip() else ""
+    except Exception:
+        ip = ""
+    if not ip:
+        try:
+            result = subprocess.run(
+                ["ip", "-4", "-o", "addr", "show", "dev", "tailscale0"],
+                capture_output=True, text=True, timeout=4, check=False,
+            )
+            for field in (result.stdout or "").split():
+                if field.startswith("100."):
+                    ip = field.split("/")[0]
+                    break
+        except Exception:
+            ip = ""
+    if ip:
+        _TAILSCALE_IP_CACHE = (time.monotonic(), ip)
+    return ip
+
+
+def _resolve_bind_hosts(raw: str | None = None) -> list[str]:
+    """Expand WEBUI_BIND_HOST into concrete listener addresses.
+
+    Comma-separated. The special name "tailscale" resolves to this host's
+    Tailscale IPv4 and is skipped with a warning when Tailscale is down.
+    "127.0.0.1,tailscale" keeps Aiko off the LAN entirely: local processes
+    use loopback, remote browsers reach her through the tailnet only.
+    """
+    raw = (raw or "0.0.0.0").strip() or "0.0.0.0"
+    hosts: list[str] = []
+    for part in raw.split(","):
+        name = part.strip()
+        if not name:
+            continue
+        if name == "tailscale":
+            ip = _tailscale_ipv4()
+            if ip:
+                hosts.append(ip)
+            else:
+                log.warning("[aiko-web] WEBUI_BIND_HOST requested 'tailscale' but no Tailscale IPv4 was found; skipping that listener.")
+            continue
+        hosts.append(name)
+    return hosts or ["0.0.0.0"]
 STATIC_DIR = Path(__file__).parent / "static"
 NO_BROWSER = os.getenv("NO_BROWSER", "0") == "1"
 WEBUI_HTTPS = os.getenv("WEBUI_HTTPS", "0").lower() in {"1", "true", "yes", "on"}
@@ -269,6 +327,8 @@ class AikoWeb:
         self._http_error = None
         self._http_thread = None
         self._http_server = None
+        self._http_extra_servers: dict[str, object] = {}
+        self._http_extra_threads: list[threading.Thread] = []
         self._ssl_context: ssl.SSLContext | None = None
 
         import interface.webui.auth
@@ -295,6 +355,11 @@ class AikoWeb:
         server = getattr(self, "_http_server", None)
         if server is not None:
             server.should_exit = True
+        for extra in list(getattr(self, "_http_extra_servers", {}).values()):
+            try:
+                extra.should_exit = True
+            except Exception:
+                pass
         thread = getattr(self, "_http_thread", None)
         if thread is not None and thread.ident is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
@@ -387,12 +452,22 @@ class AikoWeb:
         if not has_static:
             auth_app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
 
-        http_t = threading.Thread(target=self._run_http, daemon=True, name="aiko-http")
+        bind_hosts = _resolve_bind_hosts(WEBUI_BIND_HOST)
+        primary, extras = bind_hosts[0], bind_hosts[1:]
+        log.info("[aiko-web] HTTP listeners: %s (extras: %s)", primary, ", ".join(extras) or "none")
+        http_t = threading.Thread(target=self._run_http, args=(primary,), daemon=True, name="aiko-http")
         self._loop_ready.clear()
         self._http_started = False
         self._http_error = None
         self._http_thread = http_t
         http_t.start()
+        # Additional listeners (loopback + Tailscale) start best-effort: only
+        # the primary listener gates startup readiness.
+        for index, extra_host in enumerate(extras):
+            extra_t = threading.Thread(target=self._run_http_extra, args=(extra_host,), daemon=True,
+                                       name=f"aiko-http-extra{index}")
+            self._http_extra_threads.append(extra_t)
+            extra_t.start()
 
         # _loop_ready now fires only after uvicorn's server.started event (socket
         # bound) or serve() dying outright (bind failure) — start_servers()
@@ -405,7 +480,7 @@ class AikoWeb:
         if not self._http_started:
             raise RuntimeError("WebUI listener failed to start") from self._http_error
 
-    def _run_http(self) -> None:
+    def _run_http(self, bind_host: str = "0.0.0.0") -> None:
         import uvicorn
         from interface.webui.auth import app as auth_app
 
@@ -420,7 +495,7 @@ class AikoWeb:
 
             config = uvicorn.Config(
                 auth_app,
-                host="0.0.0.0",
+                host=bind_host,
                 port=HTTP_PORT,
                 ssl_keyfile=str(key_path) if self._ssl_context else None,
                 ssl_certfile=str(cert_path) if self._ssl_context else None,
@@ -461,6 +536,39 @@ class AikoWeb:
             # Clear before closing so later _broadcast() calls hit the None
             # guard instead of submitting to a closed loop.
             loop, self._loop = self._loop, None
+            loop.close()
+
+    def _run_http_extra(self, bind_host: str) -> None:
+        """Secondary listener loop (loopback / Tailscale). Best-effort: a
+        failed extra listener logs and drops; it never blocks startup."""
+        import uvicorn
+        from interface.webui.auth import app as auth_app
+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            cert_path = Path(SSL_CERT) if SSL_CERT else Path(__file__).parent / ".cert" / "webui.crt"
+            key_path = Path(SSL_KEY) if SSL_KEY else Path(__file__).parent / ".cert" / "webui.key"
+            use_ssl = self._ssl_context is not None
+            config = uvicorn.Config(
+                auth_app,
+                host=bind_host,
+                port=HTTP_PORT,
+                ssl_keyfile=str(key_path) if use_ssl else None,
+                ssl_certfile=str(cert_path) if use_ssl else None,
+                log_level="warning",
+                loop="asyncio",
+            )
+            server = uvicorn.Server(config)
+            with self._lock:
+                self._http_extra_servers[bind_host] = server
+            loop.run_until_complete(server.serve())
+            log.info("[aiko-web] extra listener %s:%s stopped", bind_host, HTTP_PORT)
+        except Exception as exc:
+            log.warning("[aiko-web] extra listener %s:%s failed: %s", bind_host, HTTP_PORT, exc)
+        finally:
+            with self._lock:
+                self._http_extra_servers.pop(bind_host, None)
             loop.close()
 
     async def _ws_handler(self, ws) -> None:

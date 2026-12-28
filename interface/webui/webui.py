@@ -464,21 +464,19 @@ class AikoWeb:
             auth_app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
 
         bind_hosts = _resolve_bind_hosts(WEBUI_BIND_HOST)
-        primary, extras = bind_hosts[0], bind_hosts[1:]
-        log.info("[aiko-web] HTTP listeners: %s (extras: %s)", primary, ", ".join(extras) or "none")
-        http_t = threading.Thread(target=self._run_http, args=(primary,), daemon=True, name="aiko-http")
+        log.info("[aiko-web] HTTP listeners: %s", ", ".join(bind_hosts))
+        # ONE event loop, one thread, N uvicorn servers. Every WebSocket then
+        # lives on self._loop, so _broadcast can send to any client directly;
+        # a listener on its own loop would strand its clients on a foreign
+        # loop and _safe_send would evict them as dead. Extras are best-effort
+        # (a missing Tailscale address must not stop a loopback-only boot);
+        # the first listener still gates startup readiness.
+        http_t = threading.Thread(target=self._run_http, args=(bind_hosts,), daemon=True, name="aiko-http")
         self._loop_ready.clear()
         self._http_started = False
         self._http_error = None
         self._http_thread = http_t
         http_t.start()
-        # Additional listeners (loopback + Tailscale) start best-effort: only
-        # the primary listener gates startup readiness.
-        for index, extra_host in enumerate(extras):
-            extra_t = threading.Thread(target=self._run_http_extra, args=(extra_host,), daemon=True,
-                                       name=f"aiko-http-extra{index}")
-            self._http_extra_threads.append(extra_t)
-            extra_t.start()
 
         # _loop_ready now fires only after uvicorn's server.started event (socket
         # bound) or serve() dying outright (bind failure) — start_servers()
@@ -540,10 +538,11 @@ class AikoWeb:
         except ImportError:
             log.info("[aiko-web] proactive module unavailable; idle check-ins disabled")
 
-    def _run_http(self, bind_host: str = "0.0.0.0") -> None:
+    def _run_http(self, bind_hosts: list[str] | None = None) -> None:
         import uvicorn
         from interface.webui.auth import app as auth_app
 
+        bind_hosts = bind_hosts or ["0.0.0.0"]
         self._http_started = False
         self._http_error = None
         self._loop = asyncio.new_event_loop()
@@ -553,20 +552,38 @@ class AikoWeb:
             cert_path = Path(SSL_CERT) if SSL_CERT else Path(__file__).parent / ".cert" / "webui.crt"
             key_path = Path(SSL_KEY) if SSL_KEY else Path(__file__).parent / ".cert" / "webui.key"
 
-            config = uvicorn.Config(
-                auth_app,
-                host=bind_host,
-                port=HTTP_PORT,
-                ssl_keyfile=str(key_path) if self._ssl_context else None,
-                ssl_certfile=str(cert_path) if self._ssl_context else None,
-                log_level="warning",
-                loop="asyncio"
-            )
-            server = uvicorn.Server(config)
-            self._http_server = server
+            async def _serve_fail_soft(server: "uvicorn.Server") -> None:
+                """A failed non-primary listener logs and drops; it must never
+                take the shared loop (or Aiko's boot) down with it."""
+                try:
+                    await server.serve()
+                except Exception as exc:
+                    log.warning("[aiko-web] listener on %s failed: %s", server.config.host, exc)
 
             async def _serve_and_signal() -> None:
-                serve_task = asyncio.ensure_future(server.serve())
+                servers = []
+                for index, host in enumerate(bind_hosts):
+                    config = uvicorn.Config(
+                        auth_app,
+                        host=host,
+                        port=HTTP_PORT,
+                        ssl_keyfile=str(key_path) if self._ssl_context else None,
+                        ssl_certfile=str(cert_path) if self._ssl_context else None,
+                        log_level="warning",
+                        loop="asyncio"
+                    )
+                    server = uvicorn.Server(config)
+                    if index == 0:
+                        self._http_server = server
+                    else:
+                        with self._lock:
+                            self._http_extra_servers[host] = server
+                    servers.append(server)
+                primary, extras = servers[0], servers[1:]
+                serve_task = asyncio.ensure_future(asyncio.gather(
+                    primary.serve(),
+                    *(_serve_fail_soft(server) for server in extras),
+                ))
                 # Signal _loop_ready only once the socket is actually bound (or
                 # serve() has died trying) — it previously fired before serve()
                 # even started, so start_servers() could return while nothing was
@@ -574,9 +591,9 @@ class AikoWeb:
                 # NOTE: uvicorn>=0.30 made Server.started a plain bool (was an
                 # asyncio.Event). Poll it — pyproject floors uvicorn at 0.50.2,
                 # so the old Event API can't come back via a downgrade.
-                while not server.started and not serve_task.done():
+                while not primary.started and not serve_task.done():
                     await asyncio.sleep(0.05)
-                self._http_started = bool(server.started)
+                self._http_started = bool(primary.started)
                 self._loop_ready.set()
                 # Re-raises serve() failures (e.g. port already in use) instead
                 # of swallowing them; on the happy path runs until shutdown.
@@ -596,39 +613,6 @@ class AikoWeb:
             # Clear before closing so later _broadcast() calls hit the None
             # guard instead of submitting to a closed loop.
             loop, self._loop = self._loop, None
-            loop.close()
-
-    def _run_http_extra(self, bind_host: str) -> None:
-        """Secondary listener loop (loopback / Tailscale). Best-effort: a
-        failed extra listener logs and drops; it never blocks startup."""
-        import uvicorn
-        from interface.webui.auth import app as auth_app
-
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            cert_path = Path(SSL_CERT) if SSL_CERT else Path(__file__).parent / ".cert" / "webui.crt"
-            key_path = Path(SSL_KEY) if SSL_KEY else Path(__file__).parent / ".cert" / "webui.key"
-            use_ssl = self._ssl_context is not None
-            config = uvicorn.Config(
-                auth_app,
-                host=bind_host,
-                port=HTTP_PORT,
-                ssl_keyfile=str(key_path) if use_ssl else None,
-                ssl_certfile=str(cert_path) if use_ssl else None,
-                log_level="warning",
-                loop="asyncio",
-            )
-            server = uvicorn.Server(config)
-            with self._lock:
-                self._http_extra_servers[bind_host] = server
-            loop.run_until_complete(server.serve())
-            log.info("[aiko-web] extra listener %s:%s stopped", bind_host, HTTP_PORT)
-        except Exception as exc:
-            log.warning("[aiko-web] extra listener %s:%s failed: %s", bind_host, HTTP_PORT, exc)
-        finally:
-            with self._lock:
-                self._http_extra_servers.pop(bind_host, None)
             loop.close()
 
     async def _ws_handler(self, ws) -> None:

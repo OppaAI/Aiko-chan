@@ -684,6 +684,15 @@ def _goal_source_fingerprint(root: Path, receipts: list) -> dict | None:
     evidence markers, not source, so they are excluded."""
     goal = None
     for step in receipts:
+        # Mirror worker_evidence eligibility: failed non-sandbox receipts
+        # (and unrelated tools) never establish the goal, so an earlier
+        # failed write cannot bind/block the valid receipts that follow.
+        # Failed sandbox runs still count, as they do in worker_evidence.
+        tool = step.get("tool")
+        if tool not in {"repo_write_file", "code_apply_patch", "sandbox_run"}:
+            continue
+        if not step.get("ok") and tool != "sandbox_run":
+            continue
         path = Path((step.get("args") or {}).get("relative_path") or "")
         if path.is_relative_to(root / "work"):
             parts = path.relative_to(root / "work").parts
@@ -1450,7 +1459,9 @@ def dispatch_tool_checked(name: str, args: dict, owner=None, *, conscience_check
         # whose text starts with that prefix still reads as success.
         content = _dispatch_tool_impl(name, args, owner=owner)
     except Exception as e:
-        log.exception("Tool %s raised unexpectedly", name)
+        # Never attach exc_info: a traceback can carry sensitive tool
+        # input into the logs. Log only the redacted representation.
+        log.warning("Tool %s raised unexpectedly: %s", name, redact_text(repr(e)))
         return ToolResult(
             ok=False, tool=name, args=args,
             content=f"[tool error: {redact_text(str(e))}]",

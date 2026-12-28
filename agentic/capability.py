@@ -262,6 +262,20 @@ def _term_matches(text: str, term: str) -> bool:
 def _capability_text_matches(text: str, terms: tuple[str, ...]) -> bool:
     return any(_term_matches(text, term) for term in terms)
 
+
+# A local file action ("total the amount column in sales.csv and email
+# it") must select everyday even inside a compound social request, so
+# csv_summary survives domain filtering. Bare topic words must not:
+# "research the latest spreadsheet software" is research, not a local
+# file operation. Match a named data file, or an action verb applied
+# to a csv/spreadsheet, never the topic word alone.
+_LOCAL_FILE_ACTION_RE = re.compile(
+    r"\b[\w][\w.-]*\.(?:csv|xlsx|xls|ods)\b"
+    r"|\b(?:summarize|summarise|total|sum|average|analyze|analyse|check|read|open|count|inspect)"
+    r"\b[^.!?]{0,40}\b(?:csv|spreadsheet)\b"
+    r"|\b(?:csv|spreadsheet)\b[^.!?]{0,40}\b(?:total|sum|average|column|rows?)\b"
+)
+
 _trigger_embed_cache: OrderedDict[tuple, tuple[object | None, np.ndarray]] = OrderedDict()
 _trigger_embed_cache_lock = threading.Lock()
 _TRIGGER_EMBED_CACHE_MAX = 256
@@ -383,6 +397,9 @@ def match_capabilities(
     # another part of a compound request (e.g. "translate ... and email").
     explicit = [cid for cid, terms in _CAPABILITY_KEYWORDS.items()
                 if cid in CAPABILITIES and _capability_text_matches(folded, terms)]
+    if "everyday" in CAPABILITIES and "everyday" not in explicit \
+            and _LOCAL_FILE_ACTION_RE.search(folded):
+        explicit.append("everyday")
     if embedder is not None:
         try:
             if query_vector is not None:

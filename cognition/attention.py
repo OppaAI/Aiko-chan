@@ -1260,7 +1260,11 @@ class EdgeCognitiveState:
                 reset_keys.add("feedback_style")
             if "support" in lower or "vent" in lower:
                 reset_keys.add("support_style")
-            if "response" in lower or "style" in lower:
+            # "feedback style preferences" / "support style preferences"
+            # name one category; their "style" must not trigger the
+            # general response-style reset. Strip those phrases first.
+            general = re.sub(r"\b(?:feedback|support|venting)\s+style\b", "", lower)
+            if "response" in general or "style" in general:
                 reset_keys.update(("response_length", "explanation_depth", "tone", "support_style", "feedback_style"))
             if "action" in lower or "tool" in lower:
                 reset_keys.add("action_confirmation")

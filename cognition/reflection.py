@@ -122,10 +122,12 @@ def _feedback_cue(text: str, preferences: dict) -> str:
     if re.search(r"\b(?:do not|don't|dont|never|no need to|stop)\s+(?:please\s+)?"
                  r"(?:challenge my assumptions|push back)\b", text, re.I):
         negated.add("challenge")
-    if re.search(r"\b(?:do not|don't|dont|never|not)\s+(?:please\s+)?(?:be\s+)?gentle\b"
+    # Imperative negation only: "my boss is not gentle/direct" describes
+    # another person and must not cancel an explicit "be gentle/direct".
+    if re.search(r"\b(?:do not|don't|dont|never|stop|no need to)\s+(?:please\s+)?(?:be\s+|being\s+)?gentle\b"
                  r"|\bno need to go easy\b", text, re.I):
         negated.add("gentle")
-    if re.search(r"\b(?:do not|don't|dont|never|not)\s+(?:please\s+)?(?:be\s+)?direct\b", text, re.I):
+    if re.search(r"\b(?:do not|don't|dont|never|stop|no need to)\s+(?:please\s+)?(?:be\s+|being\s+)?direct\b", text, re.I):
         negated.add("direct")
     if style in negated:
         style = None

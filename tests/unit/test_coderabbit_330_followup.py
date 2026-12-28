@@ -137,3 +137,123 @@ def test_goal_source_fingerprint_binds_receipts(tmp_path):
     assert ag._goal_source_fingerprint(tmp_path, receipts) == before
     (goal / "main.py").write_text("print(2)\n")
     assert ag._goal_source_fingerprint(tmp_path, receipts) != before
+
+
+# --- Round 2 findings on PR #331 ---
+
+def test_dispatcher_exception_log_is_redacted_without_traceback(monkeypatch, caplog):
+    monkeypatch.setattr(ag, "_gate_tool_call", lambda *a, **kw: None)
+    secret = "sk-" + "x" * 32
+    def boom(name, args, owner=None):
+        raise RuntimeError(f"failed with {secret}")
+    monkeypatch.setattr(ag, "_dispatch_tool_impl", boom)
+    with caplog.at_level("WARNING"):
+        result = ag.dispatch_tool_checked("calculate", {"expression": "1+1"})
+    assert not result.ok and result.error_type == "tool_error"
+    assert secret not in result.content
+    assert secret not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+def test_fingerprint_ignores_failed_non_sandbox_receipts(tmp_path):
+    goal = tmp_path / "work" / "demo"
+    goal.mkdir(parents=True)
+    (goal / "main.py").write_text("print(1)\n")
+    other = tmp_path / "work" / "other"
+    other.mkdir(parents=True)
+    (other / "main.py").write_text("print(9)\n")
+    receipts = [
+        {"tool": "repo_write_file", "ok": False,
+         "args": {"relative_path": str(other / "main.py")}},
+        {"tool": "sandbox_run", "ok": True,
+         "args": {"relative_path": str(goal / "main.py")}},
+    ]
+    fingerprint = ag._goal_source_fingerprint(tmp_path, receipts)
+    assert fingerprint == {"main.py": fingerprint["main.py"]}
+    (other / "main.py").write_text("print(10)\n")
+    assert ag._goal_source_fingerprint(tmp_path, receipts) == fingerprint
+    # A failed sandbox run still establishes the goal (worker_evidence rule).
+    receipts[1] = {**receipts[1], "ok": False}
+    assert ag._goal_source_fingerprint(tmp_path, receipts) == fingerprint
+
+
+def test_repo_read_partial_warning_past_scan_budget(repo):
+    (repo / "big.txt").write_bytes(b"word\n" * (2 * 1024 * 1024))  # >8 MiB
+    text = src.repo_read_file("big.txt", max_chars=10)
+    assert text.startswith("word\nword\n")
+    assert "[partial read: 8 MiB limit reached]" in text
+    assert "use offset=10" in text  # continuation stays inside offset guard
+
+
+def test_repo_read_no_offset_hint_past_guard(repo):
+    (repo / "big.txt").write_bytes(b"word\n" * (2 * 1024 * 1024))
+    offset = 8 * 1024 * 1024 - 5
+    text = src.repo_read_file("big.txt", max_chars=10, offset=offset)
+    assert "[partial read: 8 MiB limit reached]" in text
+    assert f"use offset={offset + 10}" not in text
+
+
+def test_compound_csv_request_keeps_everyday_and_social():
+    from agentic.capability import filtered_tool_schemas
+    caps = match_capabilities(
+        "Total the amount column in sales.csv and email it to me")
+    assert "everyday" in caps and "social" in caps
+    schemas = [{"function": {"name": name}} for name in
+               ("csv_summary", "send_email", "adaptive_search")]
+    kept = {s["function"]["name"] for s in filtered_tool_schemas(schemas, caps)}
+    assert "csv_summary" in kept
+    # Bare topic words still do not select everyday.
+    assert "everyday" not in match_capabilities(
+        "Research the latest spreadsheet software and write a report")
+    assert "everyday" not in match_capabilities(
+        "Research csv parsers and write a report")
+
+
+def test_gf_interrupt_uid_falls_back_to_current_user(workspace, monkeypatch):
+    monkeypatch.setattr(ag, "_gate_tool_call", lambda *a, **kw: None)
+    seen = {}
+    def abort(uid=None):
+        seen["uid"] = uid
+        return uid == "rowan"
+    monkeypatch.setattr("cognition.fly_behavior.should_abort_plan", abort)
+    monkeypatch.setattr("system.userspace.current_user_id", lambda: "rowan")
+    request = local_request(
+        'What is 17% of 239.50 and save it as a note titled "Pct"')
+    # Owner carries no user_id/_user_id at all.
+    reply, success = run_local(SimpleNamespace(), request)
+    assert seen["uid"] == "rowan"
+    assert "40.715" in reply and not success
+    assert not list(workspace.rglob("*.md"))
+
+
+def test_category_style_reset_preserves_other_preferences():
+    state = EdgeCognitiveState()
+    state.set_response_preference("feedback_style", "gentle")
+    state.set_response_preference("support_style", "listen")
+    state.set_response_preference("tone", "casual")
+    state.record("Please forget my feedback style preferences.", "")
+    prefs = state.snapshot()["preferences"]
+    assert "feedback_style" not in prefs
+    assert prefs.get("support_style") == "listen"
+    assert prefs.get("tone") == "casual"
+    state.record("Please forget my support style preferences.", "")
+    prefs = state.snapshot()["preferences"]
+    assert "support_style" not in prefs
+    assert prefs.get("tone") == "casual"
+    # A general reset still clears response style.
+    state.record("Please forget my style preferences.", "")
+    assert "tone" not in state.snapshot()["preferences"]
+
+
+def test_negation_about_another_person_keeps_explicit_style():
+    cue = conversation_cue(
+        "Review my plan. Be direct, my boss is not direct.", {})
+    assert "independent assessment" in cue
+    cue = conversation_cue(
+        "Review my plan. Be gentle, my boss is not gentle.", {})
+    assert "gently" in cue
+    # Directed negation still wins.
+    cue = conversation_cue(
+        "Review my plan. Don't be direct.", {"feedback_style": "direct"})
+    assert "independent assessment" not in cue

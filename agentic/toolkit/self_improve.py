@@ -116,6 +116,7 @@ def repo_read_file(relative_path: str, max_chars: int = MAX_REPO_READ_CHARS, off
         pos = 0
         consumed = 0
         with open_source(root, path) as (stream, size):
+            file_size = size
             for _, line, raw_len in _lines(stream, size, scan):
                 consumed += raw_len
                 line = redact_text(line)
@@ -128,10 +129,20 @@ def repo_read_file(relative_path: str, max_chars: int = MAX_REPO_READ_CHARS, off
                 # and must not discard a valid page).
                 if pos >= end and size > 8192:
                     break
+        # Early stop must not hide that the source runs past the scan
+        # budget: a file larger than 8 MiB is a partial read even when
+        # the requested page completed before the budget was spent.
+        if file_size > _MAX_SCAN_BYTES:
+            scan.partial = True
         chunk = "".join(pieces)
-        if pos > end or (pos >= end and consumed < size):
-            total = f"/{pos}" if size <= 8192 else ""
-            chunk += f"\n[truncated at {end}{total} chars — use offset={end} for more]"
+        if pos > end or (pos >= end and consumed < file_size):
+            total = f"/{pos}" if file_size <= 8192 else ""
+            if end < _MAX_SCAN_BYTES:
+                chunk += f"\n[truncated at {end}{total} chars — use offset={end} for more]"
+            else:
+                # Continuation offset would fail the offset guard above;
+                # the partial-read warning below is the honest signal.
+                chunk += f"\n[truncated at {end}{total} chars]"
         if scan.partial:
             chunk += "\n[partial read: 8 MiB limit reached]"
         return chunk

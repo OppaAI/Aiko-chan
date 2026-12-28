@@ -1258,9 +1258,9 @@ class EdgeCognitiveState:
             reset_keys = set()
             if "feedback" in lower:
                 reset_keys.add("feedback_style")
-            elif "support" in lower or "vent" in lower:
+            if "support" in lower or "vent" in lower:
                 reset_keys.add("support_style")
-            elif "response" in lower or "style" in lower:
+            if "response" in lower or "style" in lower:
                 reset_keys.update(("response_length", "explanation_depth", "tone", "support_style", "feedback_style"))
             if "action" in lower or "tool" in lower:
                 reset_keys.add("action_confirmation")

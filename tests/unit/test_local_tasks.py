@@ -249,12 +249,12 @@ def test_wrong_readback_prevents_success(workspace, monkeypatch):
     raw = 'Calculate 2*2 then save it as a note titled "Test"'
     monkeypatch.setattr(ag, "_gate_tool_call", lambda *a, **k: None)
     monkeypatch.setattr(ag, "_preference_requires_approval", lambda name: False)
-    dispatch = ag.dispatch_tool
+    dispatch = ag._dispatch_tool_impl
     def changed(name, *args, **kwargs):
         if name == "read_workspace_file":
             return "something else"
         return dispatch(name, *args, **kwargs)
-    monkeypatch.setattr(ag, "dispatch_tool", changed)
+    monkeypatch.setattr(ag, "_dispatch_tool_impl", changed)
     result, ok = run_local(SimpleNamespace(_user_id="rowan"), local_request(raw))
     assert not ok and "couldn’t verify" in result
     assert len(list(workspace.rglob("*.md"))) == 1

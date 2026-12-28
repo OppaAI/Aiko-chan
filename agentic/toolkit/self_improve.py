@@ -114,18 +114,22 @@ def repo_read_file(relative_path: str, max_chars: int = MAX_REPO_READ_CHARS, off
         scan = _Scan()
         pieces = []
         pos = 0
+        consumed = 0
         with open_source(root, path) as (stream, size):
-            for _, line in _lines(stream, size, scan):
+            for _, line, raw_len in _lines(stream, size, scan):
+                consumed += raw_len
                 line = redact_text(line)
                 if pos < end and pos + len(line) > offset:
                     pieces.append(line[max(0, offset - pos):end - pos])
                 pos += len(line)
                 # Keep an exact total on short source files. Large files
-                # stop at the requested page plus a single line of lookahead.
-                if pos > end and size > 8192:
+                # stop as soon as the requested page is complete; never
+                # parse the following line (it may exceed the line limit
+                # and must not discard a valid page).
+                if pos >= end and size > 8192:
                     break
         chunk = "".join(pieces)
-        if pos > end:
+        if pos > end or (pos >= end and consumed < size):
             total = f"/{pos}" if size <= 8192 else ""
             chunk += f"\n[truncated at {end}{total} chars — use offset={end} for more]"
         if scan.partial:
@@ -175,7 +179,7 @@ def repo_search_text(query: str, prefix: str = "", limit: int = 10) -> str:
                 break
             try:
                 with open_source(root, path) as (stream, size):
-                    for lineno, line in _lines(stream, size, scan, needle):
+                    for lineno, line, _raw_len in _lines(stream, size, scan, needle):
                         if needle not in line.casefold():
                             continue
                         line = redact_text(line)
@@ -274,7 +278,15 @@ def _lines(stream, size: int, scan: _Scan, needle: str = ""):
         size -= len(raw)
         block = pending + raw
         if size:
-            end = block.rfind(b"\n") + 1
+            # Universal newlines: LF, CRLF and CR-only all terminate a
+            # line. Hold a trailing CR: it may be half of a CRLF split
+            # across chunks.
+            end = max(block.rfind(b"\n"), block.rfind(b"\r")) + 1
+            if end and block[end - 1:end] == b"\r":
+                # Hold the whole final line with its CR until the next
+                # chunk shows whether it was CRLF or CR-only.
+                end = max(block.rfind(b"\n", 0, end - 1),
+                          block.rfind(b"\r", 0, end - 1)) + 1
             pending, block = block[end:], block[:end]
             if len(pending) > _MAX_LINE_BYTES:
                 raise ValueError("source line exceeds 64 KiB")
@@ -291,8 +303,9 @@ def _lines(stream, size: int, scan: _Scan, needle: str = ""):
             if private:
                 if b"-----END " in row and b"PRIVATE KEY-----" in row:
                     private = False
-                yield n, "[redacted]\n"
+                yield n, "[redacted]\n", len(row)
             else:
-                yield n, row.decode("utf-8", "replace").replace("\r\n", "\n")
+                text = row.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                yield n, text, len(row)
     if size > 0:
         scan.partial = True

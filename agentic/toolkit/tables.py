@@ -54,15 +54,41 @@ def _rows(stream):
     remaining, record = _MAX_BYTES, 0
 
     def lines():
+        # Universal newlines: LF, CRLF and CR-only (classic Mac) endings
+        # all terminate a physical line; a CRLF split across chunks is one
+        # terminator, not two. Byte/record limits apply to raw bytes.
         nonlocal remaining, record
         first = True
-        while raw := stream.readline(_MAX_RECORD + 1):
-            remaining -= len(raw)
-            record += len(raw)
-            if remaining < 0 or record > _MAX_RECORD:
+        pending = b""
+        while True:
+            chunk = stream.read(8192)
+            if chunk:
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise ValueError("Use a CSV under 2 MiB with records up to 64 KiB.")
+                pending += chunk
+            while pending:
+                cut = next((i for i, byte in enumerate(pending) if byte in (10, 13)), None)
+                if cut is None:
+                    if len(pending) > _MAX_RECORD:
+                        raise ValueError("Use a CSV under 2 MiB with records up to 64 KiB.")
+                    break
+                if pending[cut] == 13 and cut == len(pending) - 1 and chunk:
+                    break  # possible CRLF split across chunks; wait for more
+                end = cut + 2 if pending[cut:cut + 2] == b"\r\n" else cut + 1
+                raw, pending = pending[:end], pending[end:]
+                record += len(raw)
+                if record > _MAX_RECORD:
+                    raise ValueError("Use a CSV under 2 MiB with records up to 64 KiB.")
+                yield raw.decode("utf-8-sig" if first else "utf-8").rstrip("\r\n") + "\n"
+                first = False
+            if not chunk:
+                break
+        if pending:
+            record += len(pending)
+            if record > _MAX_RECORD:
                 raise ValueError("Use a CSV under 2 MiB with records up to 64 KiB.")
-            yield raw.decode("utf-8-sig" if first else "utf-8")
-            first = False
+            yield pending.decode("utf-8-sig" if first else "utf-8")
 
     for row in csv.reader(lines(), strict=True):
         record = 0

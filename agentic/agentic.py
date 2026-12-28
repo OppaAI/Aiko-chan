@@ -22,6 +22,7 @@ Context fetch shape:
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import contextvars
 import inspect
 from collections import OrderedDict
@@ -677,6 +678,37 @@ def _worker_review_target(root: Path, tool: str, args: dict) -> list[int] | None
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
+def _goal_source_fingerprint(root: Path, receipts: list) -> dict | None:
+    """Hash the goal's source files so restored receipts stay bound to the
+    exact version that was sandbox-tested. CHECKPOINT.md/REPORT.md are
+    evidence markers, not source, so they are excluded."""
+    goal = None
+    for step in receipts:
+        path = Path((step.get("args") or {}).get("relative_path") or "")
+        if path.is_relative_to(root / "work"):
+            parts = path.relative_to(root / "work").parts
+            if len(parts) >= 2 and ".." not in parts:
+                goal = root / "work" / parts[0]
+                break
+    if goal is None or not goal.is_dir() or goal.is_symlink():
+        return None
+    fingerprint = {}
+    try:
+        for path in sorted(goal.rglob("*")):
+            if len(fingerprint) > 512:
+                return None
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.name in {"CHECKPOINT.md", "REPORT.md"}:
+                continue
+            if path.stat().st_size > 8 * 1024 * 1024:
+                return None
+            fingerprint[str(path.relative_to(goal))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return fingerprint
+
+
 def _persist_ccc_approval(
     ctx: AgentContext,
     escalation_id: str,
@@ -706,11 +738,15 @@ def _persist_ccc_approval(
         payload["context"]["worker_target"] = _worker_review_target(ctx.worker_root, tool, args)
         # Keep only the ordered receipts needed to revalidate a report. Never
         # store other files' contents or the full worker transcript here.
-        payload["checkpoint"] = {"goal": "Review one Playground action", "receipts": [
+        receipts = [
             {"tool": step["tool"], "ok": step["ok"],
              "args": {"relative_path": (step.get("args") or {}).get("relative_path")}}
             for step in state.steps if step["tool"] in {"repo_write_file", "code_apply_patch", "sandbox_run"}
-        ]}
+        ]
+        payload["checkpoint"] = {
+            "goal": "Review one Playground action", "receipts": receipts,
+            "source_fingerprint": _goal_source_fingerprint(ctx.worker_root, receipts),
+        }
     path = _ccc_pending_approval_path(ctx.user_id, escalation_id, create_parent=True)
     with _CCC_APPROVAL_LOCK:
         fd, temporary = tempfile.mkstemp(prefix=".review-", dir=path.parent)
@@ -780,7 +816,16 @@ def _resume_ccc_approval(owner, escalation_id: str) -> str | None:
     )
     state = TaskState(goal=str(checkpoint.get("goal") or f"resume CCC approval {escalation_id}"))
     if worker_root is not None:
-        state.steps.extend(checkpoint.get("receipts", []))
+        receipts = checkpoint.get("receipts", [])
+        saved_fingerprint = checkpoint.get("source_fingerprint")
+        # Receipts prove a sandbox run against one source version. If the
+        # goal source changed while approval was pending (or the record
+        # predates fingerprinting), drop them: a fresh sandbox run and
+        # checkpoint are required before any completion report.
+        if saved_fingerprint is not None and saved_fingerprint == _goal_source_fingerprint(worker_root, receipts):
+            state.steps.extend(receipts)
+        elif receipts:
+            log.warning("agentic: dropped stale worker receipts; source changed since sandbox run")
     _append_step_trace(resume_ctx, "conscience_approval_resume", {"tool": tool_name, "escalation_id": escalation_id})
     result = execute_tool_with_policy(tool_name, args, state, ctx=resume_ctx)
     from agentic.tasks import record_approval
@@ -1398,13 +1443,18 @@ def dispatch_tool_checked(name: str, args: dict, owner=None, *, conscience_check
         if blocked is not None:
             return _tool_gate_result(name, args, blocked)
     try:
-        content = dispatch_tool(name, args, owner=owner)
+        # Call the impl directly: dispatch_tool() flattens failures to a
+        # "[tool error: ...]" string, which _classify_result would accept
+        # as file content for read tools. A dispatcher failure must be
+        # marked here, before the successful-read branch; a legit file
+        # whose text starts with that prefix still reads as success.
+        content = _dispatch_tool_impl(name, args, owner=owner)
     except Exception as e:
         log.exception("Tool %s raised unexpectedly", name)
         return ToolResult(
             ok=False, tool=name, args=args,
-            content=f"[tool exception: {e}]",
-            error_type="tool_exception",
+            content=f"[tool error: {redact_text(str(e))}]",
+            error_type="tool_error",
             retryable=False,
         )
     try:

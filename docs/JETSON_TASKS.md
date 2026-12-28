@@ -25,7 +25,10 @@ local inference. Translation and summarization can also take pasted input
 after a colon. Everything after that colon is source text. Use quotes for
 the source when adding an explicit request to save a named note.
 
-Use a relative path under the current user’s workspace. CSV analysis
+Use a relative path under the current user’s workspace. In chat, `/csv` paths
+may only use letters, digits, `-` and `_` in each folder or file name, with a
+single `.csv` ending — names with spaces or extra periods (such as
+`my costs.v2.csv`) are not recognized; rename the file first. CSV analysis
 accepts UTF-8, a header row with unique names, at most 32 columns, 50,000
 records, 2 MiB, 64 KiB per record and 16 distinct groups. Blank numeric
 cells are counted separately. Malformed rows, mixed numeric and text

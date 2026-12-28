@@ -1,0 +1,13 @@
+name: web_research_brief
+description: "Search the web for one question and return the ranked findings as a compact brief."
+when_to_use: "You want a quick sourced answer on a topic without writing a full report."
+inputs:
+  query:
+    type: string
+    description: "The research question to search for."
+policy:
+  approval: false
+  timeout_s: 90
+steps:
+  - tool: adaptive_search
+    args: {query: $input.query}

@@ -42,6 +42,9 @@ from agentic.toolkit import tool_result_cache_tools  # noqa: F401  # registers c
 from agentic.toolkit import flow  # noqa: F401  # n8n-style core flow/transform/IO nodes   <-- ADD
 from agentic.workflows.job_hunt import toolset  # noqa: F401
 from agentic.toolkit import social  # noqa: F401
+from agentic.toolkit import computer  # noqa: F401  # Jetson desktop use (screenshot/click/type)
+from agentic.toolkit import skills as _skills  # noqa: F401  # declarative skill layer
+_skills.register_default_skills()  # one skill_<name> tool per skills/<name>/skill.yaml
 
 # Re-export registry for tool registration
 from agentic.registry import tool, registry, register_tool_schema

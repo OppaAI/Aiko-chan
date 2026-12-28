@@ -1,7 +1,7 @@
-# Proactive idle check-ins (cognition/proactive.py + interface/webui/webui.py).
-# After a jittered idle delay Aiko sends ONE gentle line, then cools down.
-# Guards: never during an active turn, rolling hourly cap, quiet hours, and a
-# rest note after long silence (then silence until the next message from you).
+# Proactive idle check-ins — consumed by the orchestrate daemon
+# (system/orchestrate.py, class docstring line ~518). Lists are JSON arrays
+# because that parser accepts JSON first, comma-split as fallback; hints must
+# NOT rely on "||" separators (that produced one mangled blob of a hint).
 PROACTIVE_ENABLED: "1"  # Master switch.
 PROACTIVE_FIRST_IDLE_MIN_SECONDS: "420"  # Earliest first check-in after activity.
 PROACTIVE_FIRST_IDLE_MAX_SECONDS: "900"  # Latest first check-in (jittered between).
@@ -9,10 +9,10 @@ PROACTIVE_COOLDOWN_SECONDS: "1800"  # Minimum seconds between check-ins.
 PROACTIVE_MAX_PER_HOUR: "2"  # Hard cap per rolling hour.
 PROACTIVE_REST_AFTER_SECONDS: "3600"  # After this much silence, one rest note then quiet.
 PROACTIVE_USE_LLM: "1"  # Vary the wording with one tiny completion (fallback: fixed lines).
-PROACTIVE_QUIET_WINDOWS: "00:00-06:00"  # Comma-separated day-window list; overnight spans allowed.
-PROACTIVE_FOCUS_WINDOWS: ""  # e.g. "mon-fri 09:00-17:00" — when set, check-ins only inside these.
+PROACTIVE_QUIET_WINDOWS: '["00:00-06:00"]'  # Overnight spans allowed.
+PROACTIVE_FOCUS_WINDOWS: "[]"  # e.g. ["mon-fri 09:00-17:00"] — when non-empty, check-ins only inside these.
 PROACTIVE_SPEAK: "1"  # Speak check-ins aloud when the voice backend is up.
 PROACTIVE_REST_MESSAGE: "You've been away for a while so I'll go quiet and rest. Ping me when you need me."
-PROACTIVE_MESSAGES: "You've been quiet for a bit. Still with me?,Checking in. Do you want focus time or should I keep you company?,Just noticing the silence — I'm here if you need me."
-PROACTIVE_PROMPT_HINTS: "The user has not spoken to you for a while. Say one short gentle check-in. Offer company without being needy.||The user may be focused or away. One brief warm line, easy to ignore.||Notice the silence kindly. One short line, no questions unless natural."
+PROACTIVE_MESSAGES: '["You''ve been quiet for a bit. Still with me?", "Checking in. Do you want focus time or should I keep you company?", "Just noticing the silence — I''m here if you need me."]'
+PROACTIVE_PROMPT_HINTS: '["The user has not spoken to you for a while. Say one short gentle check-in and offer company without being needy.", "The user may be focused or away. Send one brief warm line that is easy to ignore.", "Notice the silence kindly. One short line and no questions unless natural."]'
 PROACTIVE_REST_PROMPT_HINT: "The user has been away for about an hour. Say one short warm line that you are going quiet and resting until they return."

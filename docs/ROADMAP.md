@@ -301,7 +301,7 @@ Tauri code stays in the repo (no deletion). Revisit only if a specific desktop-o
 | Scheduled independent operation | 🟨 Partial — nightly autonomy pass runs on the hardcoded daily job; proposals are inert until approved |
 | Background information gathering and topic discovery | 🔲 Planned |
 | Self-directed exploration of persistent interests | 🟨 Partial — interests + open-loop proposals nightly (cognition/autonomy.py); self-execution (conscience-gated, budget-capped) is the next phase |
-| Autonomous conversation initiation | 🟨 Partial — proactive idle check-ins ship in the WebUI (cognition/proactive.py); discovery-driven initiation is planned |
+| Autonomous conversation initiation | 🟨 Partial — proactive idle check-ins ship via the orchestrate daemon (system/orchestrate.py, config/proactive.yaml); discovery-driven initiation is planned |
 | Develops and evolves opinions over time | 🔲 Planned |
 | Optional social media presence | 🔲 Planned |
 | Autonomous content posting | 🔲 Planned |

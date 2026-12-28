@@ -329,6 +329,7 @@ class AikoWeb:
         self._http_server = None
         self._http_extra_servers: dict[str, object] = {}
         self._http_extra_threads: list[threading.Thread] = []
+        self._last_user_input_at: float | None = None
         self._ssl_context: ssl.SSLContext | None = None
 
         import interface.webui.auth
@@ -349,6 +350,10 @@ class AikoWeb:
                 return
             self._start_servers()
             self._servers_started = True
+            try:
+                self._start_proactive_runner()
+            except Exception:
+                log.exception("[aiko-web] proactive runner failed to start")
 
     def stop_servers(self) -> None:
         """Request HTTP shutdown and wait briefly for its daemon thread."""
@@ -437,6 +442,12 @@ class AikoWeb:
 
     def _start_servers(self) -> None:
         import socket
+        # Tests (and hot-reload paths) may build instances via __new__; make
+        # the extras registries exist before any thread touches them.
+        if not hasattr(self, "_http_extra_servers"):
+            self._http_extra_servers = {}
+        if not hasattr(self, "_http_extra_threads"):
+            self._http_extra_threads = []
         hostname = socket.gethostname()
         try:
             host_ip = socket.gethostbyname(hostname)
@@ -479,6 +490,55 @@ class AikoWeb:
             raise TimeoutError("WebUI listener did not become ready within 5s")
         if not self._http_started:
             raise RuntimeError("WebUI listener failed to start") from self._http_error
+
+    def _start_proactive_runner(self) -> None:
+        """Idle check-ins ("proactive Aiko"). Touch()ed on every user_input;
+        delivers through add_message so wording reaches chat like any reply."""
+        try:
+            from cognition.proactive import configure
+
+            def idle_seconds() -> float | None:
+                idle = getattr(self, "_last_user_input_at", None)
+                return None if idle is None else max(0.0, time.time() - idle)
+
+            def generate(hint: str) -> str | None:
+                think = getattr(self, "_think", None)
+                client = getattr(think, "_client", None)
+                model = getattr(think, "_llm_model", None)
+                if client is None:
+                    return None
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": (
+                            "You are Aiko, a warm, observant companion. Reply with ONE short line. "
+                            "Never mention being an AI or a language model. Never claim to feel literally. "
+                            "Keep it easy to ignore."
+                        )},
+                        {"role": "user", "content": hint},
+                    ],
+                    max_tokens=64,
+                    temperature=0.9,
+                )
+                return response.choices[0].message.content
+
+            def deliver(text: str, speak: bool = True) -> None:
+                self.add_message("Aiko", text)
+                speak_fn = getattr(self, "_speak", None)
+                if speak and speak_fn is not None:
+                    try:
+                        speak_fn(text)
+                    except Exception:
+                        log.exception("[aiko-web] proactive TTS failed")
+
+            configure(
+                idle_seconds_fn=idle_seconds,
+                busy_fn=lambda: getattr(self, "_active_uid", None) is not None,
+                deliver_fn=deliver,
+                generate_fn=generate,
+            ).start()
+        except ImportError:
+            log.info("[aiko-web] proactive module unavailable; idle check-ins disabled")
 
     def _run_http(self, bind_host: str = "0.0.0.0") -> None:
         import uvicorn
@@ -679,6 +739,12 @@ class AikoWeb:
                             continue
                         text = text.strip()
                         if text:
+                            self._last_user_input_at = time.time()
+                            try:
+                                from cognition.proactive import touch as proactive_touch
+                                proactive_touch()
+                            except Exception:
+                                pass
                             with self._clients_lock:
                                 self._camera_targets[uid] = ws
                             with self._lock:

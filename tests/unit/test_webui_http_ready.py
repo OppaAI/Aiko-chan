@@ -34,7 +34,7 @@ def test_startup_caller_requires_actual_http_readiness(monkeypatch, started):
     inst._http_server = None
     monkeypatch.setattr(W, "_make_ssl_context", lambda *args: None)
     monkeypatch.setattr("socket.gethostbyname", lambda host: "127.0.0.1")
-    def fake_http():
+    def fake_http(*args, **kwargs):
         inst._http_started = started
         inst._http_error = RuntimeError("bind failed") if not started else None
         inst._loop_ready.set()

@@ -30,6 +30,9 @@ _HINTS = (
      ("repo_read_file", "repo_write_file", "code_diff_preview", "code_apply_patch", "sandbox_run",
       "repo_search_text", "repo_file_tree", "code_lint")),
     (r"\b(?:cpu|ram|processes|disk|health|jetson)\b", ("sys_health", "process_top", "disk_large_files")),
+    (r"\b(?:skills?|recipe|health check|checkup)\b", ("skills_list", "skill_jetson_health_check")),
+    (r"\b(?:screenshot|desktop|screen|mouse|keyboard)\b",
+     ("computer_status", "computer_screenshot", "computer_click", "computer_type", "computer_key")),
     (r"\b(?:opencode|open code)\b", ("opencode_coder",)),
 )
 _HINTS = tuple((re.compile(pattern), names) for pattern, names in _HINTS)

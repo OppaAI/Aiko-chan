@@ -87,6 +87,45 @@ def _style(preferences: dict) -> str:
     return f"I’ve learned to {joined}."
 
 
+def _task_outcomes(user_id: str) -> str:
+    """Seven-day agentic-task outcome tally, read straight from the task DB."""
+    try:
+        import sqlite3
+        import time as _time
+
+        from system.userspace import user_state_path
+
+        path = user_state_path("agentic/tasks.db", user_id=user_id)
+        if not path.exists():
+            return ""
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            since = _time.time() - 7 * 86400
+            rows = db.execute(
+                "SELECT status, COUNT(*) FROM tasks WHERE owner=? AND updated>=? GROUP BY status",
+                (user_id, since),
+            ).fetchall()
+        finally:
+            db.close()
+        if not rows:
+            return ""
+        counts = {str(status): int(n) for status, n in rows if status}
+        total = sum(counts.values())
+        done = sum(n for status, n in counts.items() if status in {"done", "completed", "success"})
+        failed = sum(n for status, n in counts.items() if status in {"failed", "error", "cancelled"})
+        open_count = total - done - failed
+        bits = []
+        if done:
+            bits.append(f"{done} finished")
+        if failed:
+            bits.append(f"{failed} did not complete")
+        if open_count:
+            bits.append(f"{open_count} still open")
+        return "In the last 7 days of self-directed work: " + ", ".join(bits) + "."
+    except Exception:
+        return ""
+
+
 def _tools(snapshot: dict) -> str:
     receipts = [row for row in snapshot.get("tool_outcomes", [])[:6]
                 if isinstance(row, dict) and type(row.get("ok")) is bool]
@@ -134,6 +173,9 @@ def answer_reflection(kind: str, snapshot: dict, *, user_id: str) -> str:
     from agentic.tasks import open_task_count
     count = open_task_count(user_id)
     lines = [_mood(snapshot), _style(snapshot.get("preferences") or {}), _tools(snapshot)]
+    tally = _task_outcomes(user_id)
+    if tally:
+        lines.append(tally)
     if count:
         noun = "task" if count == 1 else "tasks"
         lines.append(f"We have {count} unfinished {noun}. I can recap where we left off.")

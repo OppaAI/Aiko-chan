@@ -362,7 +362,8 @@ _BY_KEY: dict[str, dict] = {
 
 _PUBLIC_FIELDS = ("key", "label", "type", "desc", "options", "min", "max", "file")
 _RUNTIME_FILES = ("agentic.yaml", "social.yaml", "cognition.yaml", "conscience.yaml",
-                  "memory.yaml", "system.yaml", "sensory.yaml", "interface.yaml", "android_app.yaml")
+                  "memory.yaml", "system.yaml", "sensory.yaml", "interface.yaml", "proactive.yaml",
+                  "android_app.yaml")
 class SettingsConflict(ValueError):
     """A stale browser must reload instead of overwriting another edit."""
 

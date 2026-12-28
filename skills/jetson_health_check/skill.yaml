@@ -1,0 +1,16 @@
+name: jetson_health_check
+description: "One-shot Jetson health snapshot: CPU/RAM load, heaviest processes, and the largest files under a repo directory."
+when_to_use: "You ask for a health check or checkup, or before debugging why the Jetson feels slow or hot."
+inputs:
+  directory:
+    type: string
+    description: "Repo-relative directory scanned for large files (default logs)."
+policy:
+  approval: false
+  timeout_s: 45
+steps:
+  - tool: sys_health
+  - tool: process_top
+    args: {limit: 8, sort_by: ram}
+  - tool: disk_large_files
+    args: {directory: $input.directory, limit: 8}

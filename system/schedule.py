@@ -1670,6 +1670,15 @@ def register_system_handlers_only(
     except Exception:
         log.exception("Failed to register knowledge/email schedule handlers.")
 
+    # Attach the autonomy night pass (self-directed task proposals) to the
+    # schedulable system handlers. Fail-soft, same precedent as the dream
+    # hook attachments above.
+    try:
+        from cognition.autonomy import register_schedule_hook
+        register_schedule_hook()
+    except Exception:
+        log.exception("Failed to register autonomy night-pass handler.")
+
     try:
         register_social_handlers(timezone=timezone, seed_jobs=False)
     except Exception:
@@ -2583,6 +2592,15 @@ class ScheduleRunner:
                     log.info("daily_reflect_and_dream: running dream...")
                     result = self._memorize.dream()
                     log.info("daily_reflect_and_dream: dream done — %s", result)
+                    # Autonomy night pass: propose small self-directed tasks
+                    # after consolidation. Inert (proposals only), fail-soft,
+                    # and idempotent per date — see cognition/autonomy.py.
+                    try:
+                        from cognition.autonomy import run_night_pass
+                        autonomy_result = run_night_pass(self._memorize)
+                        log.info("daily_reflect_and_dream: autonomy night pass — %s", autonomy_result)
+                    except Exception:
+                        log.exception("autonomy night pass failed (ignored)")
             finally:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
                 os.close(lock_fd)

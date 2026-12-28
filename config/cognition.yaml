@@ -127,3 +127,10 @@ CAMERA_GAZE_TRIGGER: "1"  # Browser iris/face estimate; not calibrated eye track
 CAMERA_PALM_TRIGGER: "1"  # Raised open palm, above shoulder level.
 CAMERA_ATTENTION_COOLDOWN_S: "90"  # Minimum interval between automatic VLM requests.
 CAMERA_ATTENTION_DWELL_S: "2"  # Hold the attention cue; browser sampling is ~2 seconds.
+
+# -- Autonomy (night pass) --
+# Self-directed task proposals, generated once per night after the dream
+# pass. Inert by design: proposals surface via the autonomy_proposals tool
+# and become real tasks only when the user approves (/task).
+AUTONOMY_MAX_PROPOSALS: "3"  # Cap per night (1-6).
+AUTONOMY_INTERESTS: "local-first AI memory architectures, Jetson Orin Nano performance tuning, agentic tool reliability"  # Comma-separated standing interests.

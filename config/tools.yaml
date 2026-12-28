@@ -317,14 +317,7 @@
       "handler": "agentic.toolkit.coding:code_apply_correction",
       "name": "code_apply_correction",
       "description": "Apply a structured triage correction (APPROVAL REQUIRED).",
-      "props": {
-        "correction": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "correction"
-      ],
+      "props": {},
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -549,6 +542,102 @@
       "graph": true,
       "wiki": false,
       "skill": false
+    },
+    {
+      "handler": "agentic.toolkit.computer:computer_click",
+      "name": "computer_click",
+      "description": "Move the mouse to (x,y) and click. Requires interactive approval. X11 only for now.",
+      "props": {
+        "x": {
+          "type": "integer",
+          "description": "pixel x"
+        },
+        "y": {
+          "type": "integer",
+          "description": "pixel y"
+        },
+        "button": {
+          "type": "string",
+          "description": "left (default), right, or middle"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "domain": "computer",
+      "scope": "local",
+      "react": true,
+      "graph": false,
+      "wiki": false,
+      "skill": false,
+      "needs_approval": true
+    },
+    {
+      "handler": "agentic.toolkit.computer:computer_key",
+      "name": "computer_key",
+      "description": "Press a key or combo (e.g. Return, alt+F4, ctrl+c). Requires interactive approval.",
+      "props": {
+        "key": {
+          "type": "string",
+          "description": "key name, xdotool syntax on X11"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "domain": "computer",
+      "scope": "local",
+      "react": true,
+      "graph": false,
+      "wiki": false,
+      "skill": false,
+      "needs_approval": true
+    },
+    {
+      "handler": "agentic.toolkit.computer:computer_screenshot",
+      "name": "computer_screenshot",
+      "description": "Capture the Jetson desktop to data/screenshots/ and return the file path (read-only).",
+      "props": {},
+      "domain": "computer",
+      "scope": "local",
+      "react": true,
+      "graph": false,
+      "wiki": false,
+      "skill": false
+    },
+    {
+      "handler": "agentic.toolkit.computer:computer_status",
+      "name": "computer_status",
+      "description": "Report the graphical session (X11/Wayland/headless) and which computer-use helpers are installed.",
+      "props": {},
+      "domain": "computer",
+      "scope": "local",
+      "react": true,
+      "graph": false,
+      "wiki": false,
+      "skill": false
+    },
+    {
+      "handler": "agentic.toolkit.computer:computer_type",
+      "name": "computer_type",
+      "description": "Type text into the focused window. Requires interactive approval.",
+      "props": {
+        "text": {
+          "type": "string",
+          "description": "text to type"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "domain": "computer",
+      "scope": "local",
+      "react": true,
+      "graph": false,
+      "wiki": false,
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.synthesize:condense_text",
@@ -1505,6 +1594,34 @@
       "skill": false
     },
     {
+      "handler": "agentic.toolkit.coding:opencode_coder",
+      "name": "opencode_coder",
+      "description": "Run an approved coding task with OpenCode on the PC. To create code in Aiko-Playground or propose an improvement to Aiko's own source, set playground_path.",
+      "props": {
+        "prompt": {
+          "type": "string",
+          "description": "Coding task for OpenCode"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Seconds, 5-900 (default 300)"
+        },
+        "playground_path": {
+          "type": "string",
+          "description": "New output file under work/<goal>/ in Aiko-Playground. Use a .patch file for changes to Aiko's own source. Uses OpenCode plan mode against an isolated source worktree."
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "domain": "coding",
+      "react": true,
+      "graph": true,
+      "wiki": false,
+      "skill": false,
+      "needs_approval": true
+    },
+    {
       "handler": "agentic.workflows.common.nodes:output_user_results",
       "name": "output_user_results",
       "description": "Layer-1 shared node: deliver verified results via email and/or social tools.",
@@ -2378,21 +2495,50 @@
       "needs_approval": true
     },
     {
-      "handler": "agentic.toolkit.coding:opencode_coder",
-      "name": "opencode_coder",
-      "description": "Run an approved coding task with OpenCode on the PC. To create code in Aiko-Playground or propose an improvement to Aiko's own source, set playground_path.",
+      "handler": "agentic.toolkit.skills:_run",
+      "name": "skill_jetson_health_check",
+      "description": "One-shot Jetson health snapshot: CPU/RAM load, heaviest processes, and the largest files under a repo directory. Use when: You ask for a health check or checkup, or before debugging why the Jetson feels slow or hot.",
       "props": {
-        "prompt": {"type": "string", "description": "Coding task for OpenCode"},
-        "timeout": {"type": "integer", "description": "Seconds, 5-900 (default 300)"},
-        "playground_path": {"type": "string", "description": "New output file under work/<goal>/ in Aiko-Playground. Use a .patch file for changes to Aiko's own source. Uses OpenCode plan mode against an isolated source worktree."}
+        "directory": {
+          "type": "string",
+          "description": "Repo-relative directory scanned for large files (default logs)."
+        }
       },
-      "required": ["prompt"],
-      "domain": "coding",
+      "domain": "skills",
+      "scope": "local",
       "react": true,
-      "graph": true,
+      "graph": false,
       "wiki": false,
-      "skill": false,
-      "needs_approval": true
+      "skill": true
+    },
+    {
+      "handler": "agentic.toolkit.skills:_run",
+      "name": "skill_web_research_brief",
+      "description": "Search the web for one question and return the ranked findings as a compact brief. Use when: You want a quick sourced answer on a topic without writing a full report.",
+      "props": {
+        "query": {
+          "type": "string",
+          "description": "The research question to search for."
+        }
+      },
+      "domain": "skills",
+      "scope": "local",
+      "react": true,
+      "graph": false,
+      "wiki": false,
+      "skill": true
+    },
+    {
+      "handler": "agentic.toolkit.skills:skills_list",
+      "name": "skills_list",
+      "description": "List available skills (declarative tool recipes under skills/). No action runs.",
+      "props": {},
+      "domain": "skills",
+      "scope": "local",
+      "react": true,
+      "graph": false,
+      "wiki": false,
+      "skill": true
     },
     {
       "handler": "agentic.toolkit.flow:slack_send",

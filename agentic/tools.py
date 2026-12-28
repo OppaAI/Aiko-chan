@@ -44,6 +44,7 @@ from agentic.workflows.job_hunt import toolset  # noqa: F401
 from agentic.toolkit import social  # noqa: F401
 from agentic.toolkit import computer  # noqa: F401  # Jetson desktop use (screenshot/click/type)
 from agentic.toolkit import skills as _skills  # noqa: F401  # declarative skill layer
+from agentic.toolkit import autonomy_tools  # noqa: F401  # autonomy night-pass tools
 _skills.register_default_skills()  # one skill_<name> tool per skills/<name>/skill.yaml
 
 # Re-export registry for tool registration

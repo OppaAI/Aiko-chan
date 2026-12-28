@@ -554,10 +554,14 @@ class AikoWeb:
 
             async def _serve_fail_soft(server: "uvicorn.Server") -> None:
                 """A failed non-primary listener logs and drops; it must never
-                take the shared loop (or Aiko's boot) down with it."""
+                take the shared loop (or Aiko's boot) down with it. uvicorn
+                raises SystemExit (not Exception) on bind failure, so both are
+                contained; CancelledError re-raises to keep shutdown clean."""
                 try:
                     await server.serve()
-                except Exception as exc:
+                except asyncio.CancelledError:
+                    raise
+                except (Exception, SystemExit) as exc:
                     log.warning("[aiko-web] listener on %s failed: %s", server.config.host, exc)
 
             async def _serve_and_signal() -> None:
@@ -583,6 +587,7 @@ class AikoWeb:
                 serve_task = asyncio.ensure_future(asyncio.gather(
                     primary.serve(),
                     *(_serve_fail_soft(server) for server in extras),
+                    return_exceptions=True,
                 ))
                 # Signal _loop_ready only once the socket is actually bound (or
                 # serve() has died trying) — it previously fired before serve()
@@ -595,9 +600,13 @@ class AikoWeb:
                     await asyncio.sleep(0.05)
                 self._http_started = bool(primary.started)
                 self._loop_ready.set()
-                # Re-raises serve() failures (e.g. port already in use) instead
-                # of swallowing them; on the happy path runs until shutdown.
-                await serve_task
+                # Extras were already contained by _serve_fail_soft; the
+                # primary's own failure (e.g. port already in use, bind error)
+                # re-raises here so boot fails loudly, exactly as before.
+                results = await serve_task
+                primary_result = results[0] if results else None
+                if isinstance(primary_result, BaseException):
+                    raise primary_result
 
             self._loop.run_until_complete(_serve_and_signal())
         except (SystemExit, Exception) as exc:

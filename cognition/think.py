@@ -1198,6 +1198,13 @@ class AikoThink:
         visual = visual_context(current_user_id())
         if visual:
             volatile_parts.append(visual)
+        try:
+            from cognition.interoception import body_line
+            body = body_line()
+            if body:
+                volatile_parts.append(body)
+        except Exception:
+            pass
         global _GIT_STATUS_CACHE
         try:
             from cognition.attention import for_identity

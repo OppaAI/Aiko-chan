@@ -278,3 +278,33 @@ def test_conversational_correction_requires_one_private_current_pin(mem):
     assert mem.resolve_memory_id(second[:8]) == second
     assert memory_request(f'Update your note from "{quote}" to "My favorite mug is blue."?') is None
     assert memory_request(f'Update your note from "{quote}" to "My favorite mug is blue." and tell me a story') is None
+
+
+def test_history_reports_verified_revisions_newest_first_and_keeps_recall_current(mem):
+    owner = SimpleNamespace(_get_memorize=lambda: mem)
+    first = mem.remember("My bike is copper.")
+    second = mem.supersede_exact(first, "My bike is yellow.")
+    latest = mem.supersede_exact(second, "My bike is blue.")
+    request = memory_request("Aiko, how has your memory of my bike changed?")
+    assert request == ("note_history", "my bike")
+    assert memory_request("How has your memory of my bike improved?") is None
+    history = answer_memory_request(owner, request, "reader")
+    assert history.index("blue") < history.index("yellow") < history.index("copper")
+    assert "blue" not in answer_memory_request(owner, request, "another")
+    assert "copper" not in answer_memory_request(owner, memory_request("/recall bike"), "reader")
+    mem.remember("My bike is in the garage.")
+    assert "Which note" in answer_memory_request(owner, request, "reader")
+    by_id = memory_request(f"/memory-history {latest[:8]}")
+    assert history == answer_memory_request(owner, by_id, "reader")
+    stale = memory_request(f"/memory-history {first[:8]}")
+    assert "copper" not in answer_memory_request(owner, stale, "reader")
+
+
+def test_history_never_infers_a_prior_version_from_a_related_note(mem):
+    owner = SimpleNamespace(_get_memorize=lambda: mem)
+    mem.remember("My car is white.")
+    mem.remember("My bike is yellow.")
+    request = memory_request("What did you previously remember about my bike?")
+    history = answer_memory_request(owner, request, "reader")
+    assert "yellow" in history and "white" not in history
+    assert "couldn’t verify an earlier version" in history

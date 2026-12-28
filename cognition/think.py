@@ -77,6 +77,7 @@ from cognition.knowledge.schema import KNOWLEDGE_QUERY_INSTRUCT
 from cognition import CONTEXT_POOL
 from cognition.recall_budget import fit_block as _fit_recall_block
 from system.log      import get_logger
+from cognition.reflection import answer_reflection, conversation_cue, reflection_request
 from system.schedule import DueJob, schedule_job_record, list_schedule_records, cancel_schedule_record
 from system.userspace import current_user_id, current_display_name, user_profile_path
 from system import brain_trace as _brain_trace
@@ -1209,7 +1210,10 @@ class AikoThink:
                 volatile_parts.append(state)
             try:
                 from system.schedule import list_schedule_records
-                scheduled_jobs = list_schedule_records(user_id=current_user_id())
+                scheduled_jobs = []
+                if re.search(r"\b(?:calendar|schedule|scheduled|reminders?|upcoming|appointments?|agenda|due)\b",
+                             user_input, re.I):
+                    scheduled_jobs = list_schedule_records(user_id=current_user_id())
             except Exception:
                 scheduled_jobs = []
             project_signals = []
@@ -1229,7 +1233,7 @@ class AikoThink:
                     project_signals = _GIT_STATUS_CACHE[1]
                 except Exception:
                     project_signals = []
-            grounded = for_identity(current_user_id()).grounded_context(
+            grounded = state_obj.grounded_context(
                 now=bioclock.local_now(),
                 idle_seconds=max(0.0, time.time() - self._last_chat_time),
                 resting=self.is_proactive_resting(),
@@ -1237,13 +1241,29 @@ class AikoThink:
                 project_signals=project_signals,
             )
             volatile_parts.append(grounded)
-            volatile_parts.append(state_obj.adaptive_response_guidance())
-            volatile_parts.append(state_obj.reflection_summary())
-            volatile_parts.append(state_obj.preference_guidance())
-            volatile_parts.append(state_obj.lesson_guidance())
-            volatile_parts.append(state_obj.identity_guidance())
-            volatile_parts.append(state_obj.self_model_context())
-            volatile_parts.append(state_obj.subconscious_guidance())
+            snap = state_obj.snapshot()
+            cue = conversation_cue(user_input, snap.get("preferences", {}))
+            if cue:
+                volatile_parts.append(cue)
+            else:
+                adaptive = state_obj.adaptive_response_guidance()
+                if "keep the response natural, proportionate, and attentive" not in adaptive:
+                    volatile_parts.append(adaptive)
+            last_review = (snap.get("response_reviews") or [{}])[0]
+            if snap.get("contradictions") or last_review.get("flags"):
+                volatile_parts.append(state_obj.reflection_summary())
+            if set(snap.get("preferences", {})) - {"support_style"}:
+                volatile_parts.append(state_obj.preference_guidance())
+            if snap.get("durable_lessons"):
+                volatile_parts.append(state_obj.lesson_guidance())
+            if snap.get("identity_questions"):
+                volatile_parts.append(state_obj.identity_guidance())
+            if re.search(r"\b(?:yourself|your (?:goals?|identity|limits?|feelings?|opinions?|preferences?)|"
+                         r"who are you|conscious(?:ness)?|sentien(?:t|ce)|self.aware(?:ness)?|singularity)\b", user_input, re.I):
+                volatile_parts.append(state_obj.self_model_context())
+            associations = state_obj.subconscious_guidance()
+            if "No tentative intuition" not in associations:
+                volatile_parts.append(associations)
             # Inner speech on EVERY turn (not just deliberation turns):
             # genuine thoughts from salient turns + one unprompted aside
             # if due. Empty on silent turns — this is what keeps her
@@ -1264,16 +1284,11 @@ class AikoThink:
                     )
             except Exception:
                 pass
-            # Structured reasoning instruction (Anthropic-style CoT with explicit tags)
-            reasoning_guide = (
-                "When facing complex questions, use explicit structured reasoning:\n"
-                "<thinking> identify what is being asked, recall relevant memory, evaluate evidence </thinking>\n"
-                "<plan> outline steps: check memory, verify facts, consider context, decide response </plan>\n"
-                "<check> verify no contradictions with user preferences, no invented facts, sufficient evidence </check>\n"
-                "Keep these tags brief (1-2 sentences each) and visible in your internal reasoning. "
-                "Do NOT include these tags in your final spoken response to the user — they are for your own cognition."
-            )
-            volatile_parts.append(reasoning_guide)
+            if len(user_input.split()) > 15 or snap.get("uncertainty", 0.0) > 0.35:
+                volatile_parts.append(
+                    "Check claims against evidence. Separate recall from inference. Explain the answer briefly, "
+                    "including meaningful uncertainty. Keep private reasoning private."
+                )
             priming = state_obj.priming_context(user_input)
             if priming:
                 volatile_parts.append(priming)
@@ -1513,6 +1528,21 @@ class AikoThink:
                 # competing with them. See module docstring "Deep-think mode".
                 from cognition.memory.commands import answer_memory_request, answer_pinned_fact, memory_request
                 from agentic.tasks import task_request
+                reflection = reflection_request(user_input)
+                if reflection:
+                    _verdict, _text = self._apply_gate_verdict(
+                        *self._collect_inbound_gate(_gate_future, user_input, user_id),
+                        user_input=user_input, user_id=user_id, token_callback=token_callback,
+                        system_note=system_note, route_t0=_route_t0)
+                    if _verdict == "return":
+                        return _text
+                    if _text:
+                        return self.chat(user_input, token_callback=token_callback, system_note=_text)
+                    from cognition.attention import for_identity
+                    reply = answer_reflection(reflection, for_identity(user_id).snapshot(), user_id=user_id)
+                    self.last_prompt_debug = {"mode": "reflection", "topic": reflection}
+                    self.last_usage = {"completion_text": reply}
+                    return self._finish_direct_turn(user_input, reply, token_callback)
                 note_request = memory_request(user_input)
                 tracked_request = task_request(user_input)
                 if tracked_request:
@@ -3064,13 +3094,16 @@ class AikoThink:
                 except Exception:
                     pass
 
-            if skip_memory:
+            if skip_memory and _is_greeting_only(raw_input):
+                # Building and then throwing away the volatile tail used to
+                # consume queued asides and policy confirmations on greetings.
+                core_system = self._persona_core()
+                volatile_system = (
+                    "Respond to the greeting directly in one warm sentence. "
+                    "Let the user choose what to talk about next."
+                )
+            elif skip_memory:
                 core_system, volatile_system = self._current_system_prompt_parts(raw_input)
-                if _is_greeting_only(raw_input):
-                    volatile_system = (
-                        "Respond to the greeting directly in one warm sentence. "
-                        "Let the user choose what to talk about next."
-                    )
             else:
                 # Pre-fetched concurrently with the recall chain above.
                 core_system, volatile_system = _recall_core_system, _recall_volatile_system
@@ -3593,31 +3626,53 @@ class AikoThink:
         except Exception:                                                                 # if error,
             log.exception("[think] Semantic exemplar prewarm failed")                     # log failure — single point, full traceback
 
-    def handle_scheduled_job(self, job: DueJob) -> None:
-        """Announce or execute a due scheduled job without blocking the scheduler."""
+    # One background model/idle job at a time across identities on the device.
+    _scheduled_work_slot = threading.Lock()
+
+    def handle_scheduled_job(self, job: DueJob) -> bool | None:
+        """Return True for queued work, False to defer, None for synchronous success."""
         text = f"{job.title}. {job.task}"
-        log.info("[schedule] due %s action=%s: %s", job.id, job.action, text)
+        log.info("[schedule] due %s action=%s", job.id, job.action)
         if job.action == "announce":
             _play_beep()
             speak = self._get_speak()
             if speak:
                 speak.speak(text)
             else:
-                log.info(f"Aiko scheduled job: {text}")
+                log.info("[schedule] announcement due for %s (speech unavailable)", job.id)
             return
-        # A plain threading.Thread starts with a fresh contextvars context,
-        # not the caller's — so without copying it here, current_user_id()
-        # (read throughout this class) would fall back to its default on
-        # this worker thread even though ScheduleRunner._run() correctly
-        # set it for whichever user's job this is.
-        ctx = contextvars.copy_context()
-        if job.action == "tool":
-            threading.Thread(target=ctx.run, args=(self._run_scheduled_tool_job, job), daemon=True).start()
-            return
-        if job.action == "chain":
-            threading.Thread(target=ctx.run, args=(self._run_scheduled_chain_job, job), daemon=True).start()
-            return
-        threading.Thread(target=ctx.run, args=(self._run_scheduled_agentic_job, job), daemon=True).start()
+        from system.schedule import scheduled_execution
+        from system.userspace import can_approve
+
+        if job.worker_mode and (job.action != "agentic" or not can_approve(current_user_id())):
+            log.warning("[schedule] denied unauthorized coding worker %s", job.id)
+            return False
+        use_slot = job.action == "agentic" or job.requires_idle
+        if use_slot and not self._scheduled_work_slot.acquire(blocking=False):
+            return False
+
+        def run():
+            token = scheduled_execution.set(True)
+            try:
+                if job.action == "tool":
+                    self._run_scheduled_tool_job(job)
+                elif job.action == "chain":
+                    self._run_scheduled_chain_job(job)
+                else:
+                    self._run_scheduled_agentic_job(job)
+            finally:
+                scheduled_execution.reset(token)
+                if use_slot:
+                    self._scheduled_work_slot.release()
+
+        try:
+            ctx = contextvars.copy_context()
+            threading.Thread(target=ctx.run, args=(run,), daemon=True, name="aiko-scheduled").start()
+        except Exception:
+            if use_slot:
+                self._scheduled_work_slot.release()
+            raise
+        return True
 
     def _run_scheduled_chain_job(self, job: DueJob) -> None:
         """Run a compiled tool chain from a schedule.json record — no LLM.
@@ -3630,10 +3685,10 @@ class AikoThink:
             from agentic.agentic import invoke_registered_tool
             from agentic.workflows.common.chain import run_chain
             summary = run_chain(job.tool_chain or [], invoke_registered_tool)
-            log.info("Scheduled chain job %s completed: ran=%s skipped=%s errors=%s",
-                     job.id, summary["ran"], summary["skipped"], summary["errors"])
+            log.info("Scheduled chain job %s completed: ran=%d skipped=%d errors=%d",
+                     job.id, len(summary["ran"]), len(summary["skipped"]), len(summary["errors"]))
         except Exception as e:
-            log.error("Scheduled chain job %s failed: %s", job.id, e)
+            log.error("Scheduled chain job %s failed (%s)", job.id, type(e).__name__)
 
     def _run_scheduled_tool_job(self, job: DueJob) -> None:
         """Invoke one registered agentic tool from a schedule.json record."""
@@ -3641,9 +3696,10 @@ class AikoThink:
         try:
             from agentic.agentic import invoke_registered_tool
             result = invoke_registered_tool(tool_call.get("name", ""), tool_call.get("arguments", {}))
-            log.info("Scheduled tool job %s completed: %s", job.id, result)
+            log.info("Scheduled tool job %s finished (skipped=%s)", job.id,
+                     isinstance(result, dict) and bool(result.get("skipped")))
         except Exception as e:
-            log.error("Scheduled tool job %s failed: %s", job.id, e)
+            log.error("Scheduled tool job %s failed (%s)", job.id, type(e).__name__)
 
     def _run_scheduled_agentic_job(self, job: DueJob) -> None:
         """Run one scheduled autonomous task through Aiko's agent loop.
@@ -3672,21 +3728,25 @@ class AikoThink:
             self.agentic_chat(prompt, include_history=False, lean_context=bool(lean),
                               worker_mode=worker)
         except Exception as e:
-            log.error("Scheduled agentic job failed: %s", e)
+            log.error("Scheduled agentic job %s failed (%s)", job.id, type(e).__name__)
             # Leave a visible trace for jobs that opt in (e.g. the Playground
             # loop): without this a dead tick is silent and the next tick
             # blindly retries the same doomed session.
             note_dir = getattr(job, "failure_note_dir", None)
-            if note_dir:
+            if note_dir and worker:
                 try:
+                    from system.playground import playground_dir
                     from pathlib import Path
                     from datetime import datetime, timezone
-                    p = Path(note_dir) / "loop" / "FAILURE_LOG.md"
+                    root = playground_dir().resolve()
+                    p = root / "loop" / "FAILURE_LOG.md"
+                    if Path(note_dir).resolve() != root or p.resolve() != p:
+                        raise ValueError("invalid worker failure log path")
                     p.parent.mkdir(parents=True, exist_ok=True)
                     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
                     with open(p, "a", encoding="utf-8") as f:
                         f.write(f"\n## {ts} — {job.title} failed\n\n"
-                                f"Error: {str(e)[:500]}\n")
+                                f"Error: {type(e).__name__}\n")
                 except Exception as note_exc:
                     log.warning("failure-note write failed: %s", note_exc)
 

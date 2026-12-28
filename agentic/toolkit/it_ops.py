@@ -39,6 +39,7 @@ from __future__ import annotations
 import difflib
 import fnmatch
 import json
+import math
 import os
 import secrets
 import shutil
@@ -508,11 +509,39 @@ def text_translate(text: str = "", target: str = "Japanese", *, client=None, mod
         return json_block("text_translate", {"ok": False, "error": str(e)[:200]})
 
 
-_UNIT_TABLE: dict[str, dict[str, float]] = {
-    "length": {"mm": 0.001, "cm": 0.01, "m": 1.0, "km": 1000.0, "in": 0.0254, "ft": 0.3048, "mi": 1609.344},
-    "mass": {"g": 0.001, "kg": 1.0, "lb": 0.45359237, "oz": 0.028349523125},
-    "data": {"b": 1 / 8, "kb": 1000 / 8, "mb": 1e6 / 8, "gb": 1e9 / 8, "kib": 1024 / 8, "mib": 1024 ** 2 / 8, "gib": 1024 ** 3 / 8},
+_UNIT_ALIASES = {
+    name: key
+    for key, names in {
+        "mm": "millimeter millimeters millimetre millimetres", "cm": "centimeter centimeters centimetre centimetres",
+        "m": "meter meters metre metres", "km": "kilometer kilometers kilometre kilometres",
+        "in": "inch inches", "ft": "foot feet", "yd": "yard yards", "mi": "mile miles",
+        "g": "gram grams", "kg": "kilogram kilograms kgs", "lb": "pound pounds lbs", "oz": "ounce ounces",
+        "c": "celsius centigrade", "f": "fahrenheit", "k": "kelvin",
+        "s": "second seconds sec", "min": "minute minutes mins", "hr": "hour hours hrs h",
+        "day": "days", "week": "weeks", "l": "liter litres liters litre", "ml": "millilitres milliliters",
+        "byte": "bytes", "bit": "bits", "kb": "kilobyte kilobytes", "gb": "gigabyte gigabytes",
+        "mb": "megabyte megabytes", "mib": "mebibyte mebibytes", "gib": "gibibyte gibibytes",
+    }.items()
+    for name in names.split()
 }
+_UNIT_TABLE: dict[str, dict[str, float]] = {
+    "length": {"mm": 0.001, "cm": 0.01, "m": 1.0, "km": 1000.0, "in": 0.0254, "ft": 0.3048,
+               "yd": 0.9144, "mi": 1609.344},
+    "mass": {"g": 0.001, "kg": 1.0, "lb": 0.45359237, "oz": 0.028349523125},
+    "time": {"s": 1.0, "min": 60, "hr": 3600, "day": 86400, "week": 604800},
+    "volume": {"l": 1.0, "ml": 0.001},
+    "data": {"byte": 1, "bit": 1 / 8, "kb": 1000, "mb": 1e6, "gb": 1e9,
+             "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3},
+}
+
+
+def _unit_name(raw: str) -> str:
+    if raw.strip() == "b":
+        return "bit"
+    if raw.strip() == "B":
+        return "byte"
+    text = " ".join(raw.casefold().strip().split()).removeprefix("degrees ").lstrip("°").strip()
+    return _UNIT_ALIASES.get(text, text)
 
 
 @tool(
@@ -525,9 +554,10 @@ _UNIT_TABLE: dict[str, dict[str, float]] = {
 def unit_convert(value: float = 1.0, from_unit: str = "km", to_unit: str = "mi") -> str:
     """Pure arithmetic, no network. Temp handled separately (C/F/K)."""
     try:
-        src = (from_unit or "").strip().lower()
-        dst = (to_unit or "").strip().lower()
+        src, dst = _unit_name(from_unit), _unit_name(to_unit)
         val = float(value)
+        if not math.isfinite(val) or isinstance(value, bool):
+            raise ValueError("a finite numeric value is required")
         # Temperature
         if src in {"c", "f", "k"} and dst in {"c", "f", "k"}:
             if src == "c":
@@ -536,12 +566,18 @@ def unit_convert(value: float = 1.0, from_unit: str = "km", to_unit: str = "mi")
                 c = (val - 32) * 5 / 9
             else:
                 c = val - 273.15
+            if c < -273.15 - 1e-9:
+                raise ValueError("temperature below absolute zero")
             out = {"c": c, "f": c * 9 / 5 + 32, "k": c + 273.15}[dst]
+            if not math.isfinite(out):
+                raise ValueError("conversion overflow")
             return json_block("unit_convert", {"ok": True, "value": val, "from": src, "to": dst, "result": round(out, 4)})
         for _cat, table in _UNIT_TABLE.items():
             if src in table and dst in table:
                 base = val * table[src]
                 out = base / table[dst]
+                if not math.isfinite(out):
+                    raise ValueError("conversion overflow")
                 return json_block("unit_convert", {"ok": True, "value": val, "from": src, "to": dst, "result": round(out, 6)})
         return json_block("unit_convert", {"ok": False, "error": f"unsupported conversion: {from_unit} -> {to_unit}"})
     except Exception as e:

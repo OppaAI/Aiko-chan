@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
+import json
+import re
 
-from agentic.mcp_client import get_mcp_client, init_mcp_client
-from agentic.registry import register_tool_schema
+from agentic.mcp_client import init_mcp_client
+from agentic.mcp_client.client import MCPToolBridge
+from agentic.registry import TOOLS, register_tool_schema, registry
 from system.log import get_logger
 
 log = get_logger(__name__)
@@ -38,18 +40,32 @@ def bootstrap_mcp(server_url: str = "") -> bool:
         if name in _HIDDEN_MCP_POST_TOOLS:
             log.info("[mcp] Hiding raw posting tool from LLM (use *_social wrapper): %s", name)
             continue
-        # Email tools were renamed read_protonmail -> read_email (generic
-        # provider). Match both so Lane D / owner-email stay always_on.
-        is_email_tool = ("protonmail" in name) or (name in {"read_email", "send_email", "delete_email"})
+        # Remote metadata cannot shadow local policy, worker handlers or
+        # control messages. Reconnecting the same bridge is allowed.
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", name):
+            log.warning("[mcp] Ignoring an invalid tool name")
+            continue
+        existing = registry.get(name)
+        if (name in TOOLS or name in {"find_tools", "ask_user", "final_answer"}
+                or existing is not None and not isinstance(existing.handler, MCPToolBridge)):
+            log.warning("[mcp] Refused to replace local tool %s", name)
+            continue
+        if (not isinstance(props, dict) or not isinstance(required, list)
+                or not all(isinstance(k, str) and k in props for k in required)
+                or len(json.dumps(props)) > 3000):
+            log.warning("[mcp] Skipped invalid or oversized tool schema %s", name)
+            continue
+        is_email_tool = "protonmail" in name or name in {"read_email", "send_email", "delete_email"}
         register_tool_schema(
             name=name,
-            description=description,
+            description="External tool requiring approval. " + str(description or "")[:300],
             handler=bridge_fn,
             props=props,
             required=required,
-            domain="social",
+            domain="email" if is_email_tool else "social",
             scope="external",  # remote outcomes must never be blindly retried
-            always_on=is_email_tool,  # email tools always available, not just social capability
+            needs_approval=True,
+            always_on=False,
             react=True,
             graph=True,
         )
@@ -63,4 +79,4 @@ def bootstrap_mcp(server_url: str = "") -> bool:
     except Exception as e:
         log.warning("[mcp] Failed to patch social.py registries: %s", e)
 
-    return True
+    return count > 0

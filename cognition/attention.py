@@ -414,7 +414,7 @@ def should_attempt(
         text_tokens = _gate_tokens(text)
         scoped_outcomes = [
             o for o in (tool_outcomes or [])
-            if text_tokens & _gate_tokens(f"{o.get('tool') or ''} {o.get('detail') or ''}")
+            if o.get("error_type") != "needs_approval" and text_tokens & _gate_tokens(f"{o.get('tool') or ''} {o.get('detail') or ''}")
         ]
         cap = capability_from_outcomes(scoped_outcomes, "")
     else:
@@ -823,7 +823,8 @@ class EdgeCognitiveState:
                 for outcome in self._tool_outcomes:
                     if outcome is previous_mark:
                         break
-                    current_outcomes.append(outcome)
+                    if outcome.get("error_type") != "needs_approval":
+                        current_outcomes.append(outcome)
                 tool_label = (0.0 if any(outcome.get("ok") is False for outcome in current_outcomes)
                               else 1.0 if any(outcome.get("ok") is True for outcome in current_outcomes)
                               else None)
@@ -1223,7 +1224,13 @@ class EdgeCognitiveState:
 
     def _apply_explicit_preferences(self, feedback: str) -> bool:
         """Apply explicit preferences; return True when a reset consumes feedback."""
+        from cognition.reflection import support_preference
         lower = (feedback or "").casefold()
+        support = support_preference(lower)
+        if support:
+            self._forget_preference_keys({"support_style"})
+            self._preferences["support_style"] = support
+            return True
         explicit = bool(re.search(r"\b(?:from now on|always|starting now|never)\b", self._unquoted_preference_text(lower)))
         forget_request = re.match(
             r"^\s*(?:(?:please|actually)[,\s]+)*"
@@ -1231,8 +1238,10 @@ class EdgeCognitiveState:
         )
         if forget_request and re.search(r"\bpreferences?\b", lower):
             reset_keys = set()
-            if "response" in lower or "style" in lower:
-                reset_keys.update(("response_length", "explanation_depth", "tone"))
+            if "support" in lower or "vent" in lower:
+                reset_keys.add("support_style")
+            elif "response" in lower or "style" in lower:
+                reset_keys.update(("response_length", "explanation_depth", "tone", "support_style"))
             if "action" in lower or "tool" in lower:
                 reset_keys.add("action_confirmation")
             if "tone" in lower:
@@ -1490,7 +1499,7 @@ class EdgeCognitiveState:
         Compares recent outcomes vs older outcomes.
         Option 1: Trend Analysis — capability engram.
         """
-        outcomes = list(self._tool_outcomes)
+        outcomes = [o for o in self._tool_outcomes if o.get("error_type") != "needs_approval"]
         if len(outcomes) < 2:
             return "unknown"
         
@@ -1868,7 +1877,7 @@ class EdgeCognitiveState:
         """Return bounded behavioral metrics for offline brain evaluation. Evaluation engram."""
         snap = self.snapshot()
         health = self.cognitive_health()
-        outcomes = snap.get("tool_outcomes") or []
+        outcomes = [o for o in snap.get("tool_outcomes", []) if o.get("error_type") != "needs_approval"]
         successes = sum(1 for item in outcomes if item.get("ok"))
         reviews = snap.get("response_reviews") or []
         high_reviews = sum(1 for item in reviews if item.get("confidence") == "high")
@@ -1895,14 +1904,18 @@ class EdgeCognitiveState:
 
     def record_tool_outcome(self, tool: str, *, ok: bool, detail: str = "", error_type: str = "") -> None:
         """Record a compact tool outcome for disclosure and future learning. Tool outcome engram."""
-        item = {"tool": str(tool or "tool")[:48], "ok": bool(ok), "detail": str(detail or "")[:240]}
+        # Keep only labels. Raw results can contain files, instructions or credentials.
+        name = str(tool or "tool")[:48]
+        name = name if re.fullmatch(r"[\w.-]+", name) else "tool"
+        item = {"tool": name, "ok": bool(ok)}
         if error_type:
-            item["error_type"] = str(error_type)[:48]
+            kind = str(error_type)[:48]
+            item["error_type"] = kind if re.fullmatch(r"[\w.-]+", kind) else "tool_error"
         with self._lock:
             self._tool_outcomes.appendleft(item)
-            if not ok:
-                failure_key = str(error_type or "tool_error")
-                self._add_lesson("Tool limitation: ", f"{tool} ({failure_key})", "tool failed")
+            if not ok and error_type != "needs_approval":
+                failure_key = item.get("error_type", "tool_error")
+                self._add_lesson("Tool limitation: ", f"{name} ({failure_key})", "tool failed")
 
     def lesson_guidance(self) -> str:
         """Render only repeatedly evidenced lessons as behavior guidance. Lesson distillation."""
@@ -1945,7 +1958,10 @@ class EdgeCognitiveState:
                 self._open_loops = deque(data.get("open_loops", [])[:EDGE_COGNITION_MAX_OPEN_LOOPS], maxlen=EDGE_COGNITION_MAX_OPEN_LOOPS)
                 self._goals = deque((_Goal(text=str(text)) for text in data.get("goals", []) if text), maxlen=EDGE_COGNITION_MAX_GOALS)
                 self._lessons = deque(data.get("lessons", [])[:5], maxlen=5)
-                self._tool_outcomes = deque([item for item in data.get("tool_outcomes", []) if isinstance(item, dict)][:6], maxlen=6)
+                self._tool_outcomes = deque(
+                    ({k: item[k] for k in ("tool", "ok", "error_type") if k in item}
+                     for item in data.get("tool_outcomes", [])[:6] if isinstance(item, dict)), maxlen=6,
+                )
                 self._contradictions = deque(data.get("contradictions", [])[:4], maxlen=4)
                 self._durable_lessons = deque(data.get("durable_lessons", [])[:5], maxlen=5)
                 lesson_counts = {str(k): min(3, int(v)) for k, v in (data.get("lesson_evidence") or {}).items() if str(k) and str(v).isdigit()}
@@ -2212,7 +2228,7 @@ class EdgeCognitiveState:
             lines.append("Behavioral lesson: " + snap["durable_lessons"][0])
         if snap.get("self_preferences"):
             lines.append("Self-pattern active: " + ", ".join(f"{k}={v}" for k, v in list(snap["self_preferences"].items())[:2]))
-        failed_tools = [item for item in snap.get("tool_outcomes", [])[:3] if not item.get("ok")]
+        failed_tools = [item for item in snap.get("tool_outcomes", [])[:3] if not item.get("ok") and item.get("error_type") != "needs_approval"]
         if failed_tools:
             lines.append("Recent limitation: a tool attempt failed; disclose this if relevant")
         if snap.get("response_reviews") and snap["response_reviews"][0].get("flags"):
@@ -2283,7 +2299,7 @@ class EdgeCognitiveState:
             flags.append("current-information claim may need verification")
         if any(word in text.casefold() for word in ("definitely", "certainly", "always", "never")) and snap["uncertainty"] > 0.35:
             flags.append("draft sounds more certain than internal uncertainty")
-        if any(not outcome.get("ok") for outcome in snap.get("tool_outcomes", [])[:3]) and not any(word in text.casefold() for word in ("failed", "could not", "unable", "error", "not completed")):
+        if any(not o.get("ok") and o.get("error_type") != "needs_approval" for o in snap.get("tool_outcomes", [])[:3]) and not any(word in text.casefold() for word in ("failed", "could not", "unable", "error", "not completed")):
             flags.append("recent tool failure may be undisclosed")
         if "?" in query and len(text) < 24:
             flags.append("draft may not answer the user question")
@@ -2359,15 +2375,13 @@ class EdgeCognitiveState:
         if outcomes:
             rendered = []
             for outcome in outcomes[:4]:
-                status = "ok" if outcome.get("ok") else "failed"
-                detail = outcome.get("error_type") or outcome.get("detail") or "no detail"
-                rendered.append(f"{outcome.get('tool', 'tool')}={status} ({detail})")
+                status = "ok" if outcome.get("ok") else outcome.get("error_type") or "failed"
+                rendered.append(f"{outcome.get('tool', 'tool')}={status}")
             lines.append("Recent tool outcomes: " + " | ".join(rendered))
         if project_signals:
             lines.append("Relevant project changes: " + " | ".join(project_signals[:5]))
         if self._activity:
             lines.append("Coarse activity: " + self._activity)
-        snap = self.snapshot()
         if snap["open_loops"]:
             lines.append("Follow-up candidates: " + " | ".join(snap["open_loops"][:3]))
         if snap.get("response_reviews") and snap["response_reviews"][0].get("flags"):

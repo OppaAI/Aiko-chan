@@ -5,6 +5,7 @@ import threading
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from cognition import think as think_module
 from cognition.think import AikoThink, _load_route_examples
@@ -641,3 +642,28 @@ def test_route_records_interrupted_outcome_without_executing_tools(monkeypatch, 
     monkeypatch.setattr(think, "agentic_chat", unexpected)
     assert "I recorded your confirmation" in think.route(f"/resolve-task {task_id} completed")
     assert "confirmed by you (completed)" in task_overview("alice", task_id)
+
+
+def test_reflection_checks_inbound_and_outbound_without_model_recall(monkeypatch):
+    from cognition.attention import EdgeCognitiveState
+    from cognition.conscience import hooks
+
+    state = EdgeCognitiveState()
+    state.record("When I vent, please just listen.", "")
+    monkeypatch.setattr("cognition.attention.for_identity", lambda uid: state)
+    monkeypatch.setattr(state, "should_attempt", lambda *a, **kw: (True, "test", "proceed"))
+    monkeypatch.setattr(think_module, "current_user_id", lambda: "guest")
+    think = _bare_think()
+    think._client = None
+    think._history = []
+    think._history_lock = threading.RLock()
+    seen = []
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: seen.append("in") or ("allow", "", ""))
+    monkeypatch.setattr(think, "_route_intent", lambda *a, **kw: pytest.fail("unexpected route"))
+    monkeypatch.setattr(think, "_finalize_response", lambda raw, reply, **kw: seen.append("out") or reply)
+    reply = think.route("/reflect")
+    assert "listen first" in reply and seen == ["in", "out"]
+    assert think.last_prompt_debug == {"mode": "reflection", "topic": "overview"}
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: ("refuse", "blocked", ""))
+    monkeypatch.setattr(think, "_emit", lambda *a, **kw: None)
+    assert think.route("How are you feeling?") == "blocked"

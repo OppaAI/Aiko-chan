@@ -291,7 +291,11 @@
       "handler": "agentic.workflows.owner_email.graph:check_owner_email",
       "name": "check_owner_email",
       "description": "Poll ProtonMail inbox for messages FROM AIKO_EMAIL and extract prompts.",
-      "props": {},
+      "props": {
+        "max_results": {
+          "type": "integer"
+        }
+      },
       "domain": "email",
       "react": true,
       "graph": true,
@@ -313,7 +317,14 @@
       "handler": "agentic.toolkit.coding:code_apply_correction",
       "name": "code_apply_correction",
       "description": "Apply a structured triage correction (APPROVAL REQUIRED).",
-      "props": {},
+      "props": {
+        "correction": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "correction"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -325,7 +336,22 @@
       "handler": "agentic.toolkit.coding:code_apply_patch",
       "name": "code_apply_patch",
       "description": "Apply old->new replacement with backup (APPROVAL REQUIRED).",
-      "props": {},
+      "props": {
+        "relative_path": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string"
+        },
+        "new_text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative_path",
+        "old_text",
+        "new_text"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -337,7 +363,22 @@
       "handler": "agentic.toolkit.coding:code_diff_preview",
       "name": "code_diff_preview",
       "description": "Preview unified diff for old->new text (no write).",
-      "props": {},
+      "props": {
+        "relative_path": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string"
+        },
+        "new_text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative_path",
+        "old_text",
+        "new_text"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -348,7 +389,14 @@
       "handler": "agentic.toolkit.coding:code_lint",
       "name": "code_lint",
       "description": "Syntax-check a Python file (py_compile, read-only).",
-      "props": {},
+      "props": {
+        "relative_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative_path"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -359,7 +407,17 @@
       "handler": "agentic.toolkit.coding:code_plan",
       "name": "code_plan",
       "description": "Break a coding task into small reviewable steps (heuristic + optional LLM).",
-      "props": {},
+      "props": {
+        "goal": {
+          "type": "string"
+        },
+        "files": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -369,13 +427,24 @@
     {
       "handler": "agentic.toolkit.coding:code_run_tests",
       "name": "code_run_tests",
-      "description": "Run bounded pytest (90s timeout, tail output).",
-      "props": {},
+      "description": "Run a repository pytest target on the host with explicit approval.",
+      "props": {
+        "target": {
+          "type": "string"
+        },
+        "extra": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.flow:code_transform",
@@ -392,7 +461,20 @@
       "handler": "agentic.toolkit.codebase:codebase_context",
       "name": "codebase_context",
       "description": "Retrieve formatted <codebase_context> block for a codebase question (RAG). For prompt injection.",
-      "props": {},
+      "props": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "max_chars": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
       "domain": "codebase",
       "react": true,
       "graph": true,
@@ -402,13 +484,18 @@
     {
       "handler": "agentic.toolkit.codebase:codebase_ingest",
       "name": "codebase_ingest",
-      "description": "Ingest (or refresh) the entire Aiko codebase into the per-user codebase.db. Incremental by SHA1; safe to call repeatedly. Optimized for Jetson (batched 32, WAL, cosine).",
-      "props": {},
+      "description": "With approval, update the local search index for Aiko's own repository.",
+      "props": {
+        "force": {
+          "type": "boolean"
+        }
+      },
       "domain": "codebase",
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.workflows.codebase_refresh.graph:codebase_refresh_status_tool",
@@ -425,7 +512,17 @@
       "handler": "agentic.toolkit.codebase:codebase_search",
       "name": "codebase_search",
       "description": "Search Aiko's codebase RAG (separate DB at <USER_SPACE_ROOT>/<user_id>/knowledge/codebase.db) for code/docs relevant to the query. Optimized for Jetson Orin Nano 8GB (harrier 640d, 900-char chunks). Use for 'where is X', 'how does Y work', 'find file for Z'.",
-      "props": {},
+      "props": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
       "domain": "codebase",
       "react": true,
       "graph": true,
@@ -569,20 +666,40 @@
     {
       "handler": "agentic.toolkit.flow:discord_send",
       "name": "discord_send",
-      "description": "Send a Discord message through the running Discord adapter. chat_id defaults to the most recent Discord conversation (the owner). Two-way channel — no approval needed.",
-      "props": {},
+      "description": "Send a Discord message through the running Discord adapter. chat_id defaults to the most recent Discord conversation (the owner). Requires approval.",
+      "props": {
+        "chat_id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
       "domain": "social",
-      "always_on": true,
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.it_ops:disk_large_files",
       "name": "disk_large_files",
       "description": "Preview largest files under a directory (read-only, never deletes).",
-      "props": {},
+      "props": {
+        "directory": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "max_depth": {
+          "type": "integer"
+        }
+      },
       "domain": "it_ops",
       "react": true,
       "graph": true,
@@ -722,14 +839,27 @@
     {
       "handler": "agentic.toolkit.flow:email_send",
       "name": "email_send",
-      "description": "Send an email via Aiko's mail bridge. Recipient defaults to the owner's AIKO_EMAIL. Best-effort — check ok in the result.",
-      "props": {},
+      "description": "Send an email via Aiko's mail bridge. Recipient defaults to the owner's AIKO_EMAIL. Best-effort — check ok in the result. Requires approval.",
+      "props": {
+        "to": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "body"
+      ],
       "domain": "email",
-      "always_on": true,
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.ingest:fetch_from_url",
@@ -777,7 +907,20 @@
       "handler": "agentic.toolkit.it_ops:file_find",
       "name": "file_find",
       "description": "Bounded filename search under repo/workspace (glob, max 50).",
-      "props": {},
+      "props": {
+        "pattern": {
+          "type": "string"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
       "domain": "it_ops",
       "react": true,
       "graph": true,
@@ -1173,7 +1316,14 @@
       "handler": "agentic.toolkit.it_ops:log_triage",
       "name": "log_triage",
       "description": "Tail a log file and extract ERROR/WARNING lines (bounded).",
-      "props": {},
+      "props": {
+        "log_file": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "integer"
+        }
+      },
       "domain": "it_ops",
       "react": true,
       "graph": true,
@@ -1208,14 +1358,24 @@
     {
       "handler": "agentic.toolkit.flow:matrix_send",
       "name": "matrix_send",
-      "description": "Send a Matrix message through the running Matrix adapter. chat_id defaults to the most recent Matrix conversation (the owner). Two-way channel — no approval needed.",
-      "props": {},
+      "description": "Send a Matrix message through the running Matrix adapter. chat_id defaults to the most recent Matrix conversation (the owner). Requires approval.",
+      "props": {
+        "chat_id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
       "domain": "social",
-      "always_on": true,
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.flow:memory_buffer",
@@ -1265,7 +1425,14 @@
       "handler": "agentic.workflows.common.nodes:needle_multi_agent_delegate",
       "name": "needle_multi_agent_delegate",
       "description": "Delegate subtasks to Needle 3 workers. Compat shim — prefer needle_team:needle_team_run.",
-      "props": {},
+      "props": {
+        "task": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task"
+      ],
       "domain": "multi_agent",
       "react": true,
       "graph": true,
@@ -1276,7 +1443,17 @@
       "handler": "agentic.toolkit.needle_team:needle_team_run",
       "name": "needle_team_run",
       "description": "Fan out a task to Needle 3 workers and merge proposals.",
-      "props": {},
+      "props": {
+        "task": {
+          "type": "string"
+        },
+        "tools_hint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task"
+      ],
       "domain": "multi_agent",
       "react": true,
       "graph": true,
@@ -1355,7 +1532,14 @@
       "handler": "agentic.workflows.common.nodes:parse_logs",
       "name": "parse_logs",
       "description": "Extract recent errors/warnings from a log file. Compat shim — prefer it_ops:log_triage.",
-      "props": {},
+      "props": {
+        "log_file": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "string"
+        }
+      },
       "domain": "it_ops",
       "react": true,
       "graph": true,
@@ -1366,7 +1550,14 @@
       "handler": "agentic.toolkit.it_ops:pass_gen",
       "name": "pass_gen",
       "description": "Generate a random password (secrets, never logged).",
-      "props": {},
+      "props": {
+        "length": {
+          "type": "integer"
+        },
+        "symbols": {
+          "type": "boolean"
+        }
+      },
       "domain": "everyday",
       "react": true,
       "graph": true,
@@ -1517,7 +1708,14 @@
       "handler": "agentic.toolkit.it_ops:process_top",
       "name": "process_top",
       "description": "List top processes by CPU/RAM (read-only, no kill).",
-      "props": {},
+      "props": {
+        "limit": {
+          "type": "integer"
+        },
+        "sort_by": {
+          "type": "string"
+        }
+      },
       "domain": "it_ops",
       "react": true,
       "graph": true,
@@ -1657,7 +1855,8 @@
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.self_improve:repo_file_tree",
@@ -1707,7 +1906,22 @@
       "handler": "agentic.toolkit.self_improve_write:repo_replace_text",
       "name": "repo_replace_text",
       "description": "Replace specific text in a repository file. APPROVAL REQUIRED — prefer code_diff_preview + code_apply_patch.",
-      "props": {},
+      "props": {
+        "relative_path": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string"
+        },
+        "new_text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative_path",
+        "old_text",
+        "new_text"
+      ],
       "domain": "self_improve",
       "react": true,
       "graph": true,
@@ -1742,8 +1956,19 @@
     {
       "handler": "agentic.toolkit.self_improve_write:repo_write_file",
       "name": "repo_write_file",
-      "description": "Write content to a file in the repository. Restricted to safe text formats. APPROVAL REQUIRED — prefer code_diff_preview + code_apply_patch.",
-      "props": {},
+      "description": "Create a text or Python file with the complete source in content. For Playground use work/<goal>/main.py. Ask before overwriting.",
+      "props": {
+        "relative_path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative_path",
+        "content"
+      ],
       "domain": "self_improve",
       "react": true,
       "graph": true,
@@ -1855,8 +2080,21 @@
     {
       "handler": "agentic.toolkit.coding:sandbox_run",
       "name": "sandbox_run",
-      "description": "Run a Python script in a confined sandbox (timeout, output cap).",
-      "props": {},
+      "description": "Run an EXISTING Python file offline. First create it with repo_write_file. args is for CLI arguments only. Never pass source code here.",
+      "props": {
+        "relative_path": {
+          "type": "string"
+        },
+        "args": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "relative_path"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -2089,7 +2327,14 @@
       "handler": "agentic.toolkit.it_ops:service_status",
       "name": "service_status",
       "description": "Check systemd service state (read-only systemctl is-active).",
-      "props": {},
+      "props": {
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service"
+      ],
       "domain": "it_ops",
       "react": true,
       "graph": true,
@@ -2110,8 +2355,21 @@
     {
       "handler": "agentic.toolkit.coding:shell_run",
       "name": "shell_run",
-      "description": "Run a shell command on Aiko's host (APPROVAL REQUIRED unless read-only).",
-      "props": {},
+      "description": "Run a command on the host with explicit approval.",
+      "props": {
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -2125,11 +2383,7 @@
       "description": "Run an approved coding task with OpenCode on the PC. To create code in Aiko-Playground or propose an improvement to Aiko's own source, set playground_path.",
       "props": {
         "prompt": {"type": "string", "description": "Coding task for OpenCode"},
-        "workdir": {"type": "string", "description": "Absolute workspace path (default /home/oppa-ai/AGi)"},
         "timeout": {"type": "integer", "description": "Seconds, 5-900 (default 300)"},
-        "model": {"type": "string", "description": "Optional OpenCode model override"},
-        "worktree": {"type": "boolean", "description": "Use an isolated git worktree (default true)"},
-        "auto": {"type": "boolean", "description": "Let OpenCode approve its own permissions (default true for regular coding)"},
         "playground_path": {"type": "string", "description": "New output file under work/<goal>/ in Aiko-Playground. Use a .patch file for changes to Aiko's own source. Uses OpenCode plan mode against an isolated source worktree."}
       },
       "required": ["prompt"],
@@ -2143,14 +2397,24 @@
     {
       "handler": "agentic.toolkit.flow:slack_send",
       "name": "slack_send",
-      "description": "Send a Slack message through the running Slack adapter. chat_id defaults to the most recent Slack conversation (the owner). Two-way channel — no approval needed.",
-      "props": {},
+      "description": "Send a Slack message through the running Slack adapter. chat_id defaults to the most recent Slack conversation (the owner). Requires approval.",
+      "props": {
+        "chat_id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
       "domain": "social",
-      "always_on": true,
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.flow:social_read",
@@ -2200,7 +2464,21 @@
       "handler": "agentic.toolkit.coding:ssh_run",
       "name": "ssh_run",
       "description": "Run a command on a pre-configured SSH host (APPROVAL REQUIRED).",
-      "props": {},
+      "props": {
+        "host_id": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host_id",
+        "command"
+      ],
       "domain": "coding",
       "react": true,
       "graph": true,
@@ -2393,14 +2671,24 @@
     {
       "handler": "agentic.toolkit.flow:telegram_send",
       "name": "telegram_send",
-      "description": "Send a Telegram message through the running Telegram adapter. chat_id defaults to the most recent Telegram conversation (the owner). Two-way channel — no approval needed.",
-      "props": {},
+      "description": "Send a Telegram message through the running Telegram adapter. chat_id defaults to the most recent Telegram conversation (the owner). Requires approval.",
+      "props": {
+        "chat_id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
       "domain": "social",
-      "always_on": true,
       "react": true,
       "graph": true,
       "wiki": false,
-      "skill": false
+      "skill": false,
+      "needs_approval": true
     },
     {
       "handler": "agentic.toolkit.flow:template_render",
@@ -2417,7 +2705,17 @@
       "handler": "agentic.toolkit.it_ops:text_summarize",
       "name": "text_summarize",
       "description": "Condense long text via LLM (heuristic fallback, Jetson-light).",
-      "props": {},
+      "props": {
+        "text": {
+          "type": "string"
+        },
+        "max_sentences": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text"
+      ],
       "domain": "everyday",
       "react": true,
       "graph": true,
@@ -2428,7 +2726,18 @@
       "handler": "agentic.toolkit.it_ops:text_translate",
       "name": "text_translate",
       "description": "Translate short text via LLM (passthrough fallback).",
-      "props": {},
+      "props": {
+        "text": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "target"
+      ],
       "domain": "everyday",
       "react": true,
       "graph": true,
@@ -2515,8 +2824,23 @@
     {
       "handler": "agentic.toolkit.it_ops:unit_convert",
       "name": "unit_convert",
-      "description": "Offline unit conversion (length/mass/temp/data).",
-      "props": {},
+      "description": "Convert length, mass, temperature, time, volume or data units offline.",
+      "props": {
+        "value": {
+          "type": "number"
+        },
+        "from_unit": {
+          "type": "string"
+        },
+        "to_unit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "from_unit",
+        "to_unit"
+      ],
       "domain": "everyday",
       "react": true,
       "graph": true,

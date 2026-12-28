@@ -21,7 +21,12 @@ _NOTE_RECALL = re.compile(
     _ADDRESS + r"what do you remember about (?P<topic>[^?？\r\n]+)[?？]?",
     re.IGNORECASE,
 )
-_COMMANDS = frozenset({"/remember", "/memory", "/recall", "/correct"})
+_NOTE_HISTORY = re.compile(
+    _ADDRESS + r"(?:what did you (?:previously |use to |used to )?remember about ([\w'’ -]{2,80})|"
+    r"how has your memory of ([\w'’ -]{2,80}) changed)[?？.!]?",
+    re.IGNORECASE,
+)
+_COMMANDS = frozenset({"/memory-history", "/remember", "/memory", "/recall", "/correct"})
 _FACT_QUESTION = re.compile(
     r"^(?:aiko[, ]+)?(?:(?:what (?:did i (?:name|call)|do i call) my )|"
     r"(?:what(?:['’]s| is) my )|(?:where (?:is|are) my ))"
@@ -87,6 +92,9 @@ def memory_request(text: str) -> tuple[str, str] | None:
         return command, parts[1].strip() if len(parts) == 2 else ""
     if _NOTE_UPDATE.fullmatch(text.strip()):
         return "update_quoted_note", text.strip()
+    history = _NOTE_HISTORY.fullmatch(text.strip())
+    if history:
+        return "note_history", (history[1] or history[2]).strip()
     recall = _NOTE_RECALL.fullmatch(text.strip())
     if recall:
         topic = recall["topic"].strip().rstrip(".!").strip()
@@ -100,6 +108,41 @@ def memory_request(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _note_text(row: dict) -> str:
+    text = " ".join(redact_text(row.get("memory") or "").split())
+    text = text.replace("<", "‹").replace(">", "›")
+    return text[:219] + "…" if len(text) > 220 else text
+
+
+def _note_history(mem, command: str, arg: str, uid: str) -> str:
+    """Show only the explicit predecessor chain of one current note."""
+    if command == "/memory-history":
+        mid = mem.resolve_memory_id(arg, user_id=uid)
+    else:
+        pins = mem.matching_pins(arg) if arg else []
+        mid = mem.resolve_pinned_note(pins[0], user_id=uid) if len(pins) == 1 else None
+    if not mid:
+        return "🤔: Which note did you mean? Find its ID with /recall, then use /memory-history <id>."
+
+    rows = {row["id"]: row for row in mem.get_lineage(mid, user_id=uid)["chain"]}
+    current = rows.get(mid)
+    if not current or current.get("status") not in (None, "active") or current.get("superseded_by"):
+        return "🤔: I couldn’t verify the current version. Please check /memory."
+    lines = [f"🙂: My current note says “{_note_text(current)}”"]
+    seen = {mid}
+    while len(lines) < 4 and (previous_id := current.get("supersedes_id")):
+        previous = rows.get(previous_id)
+        if (not previous or previous_id in seen or previous.get("status") != "superseded"
+                or previous.get("superseded_by") != current["id"]):
+            break
+        lines.append(f"Earlier I had “{_note_text(previous)}”")
+        seen.add(previous_id)
+        current = previous
+    if len(lines) == 1:
+        lines.append("I couldn’t verify an earlier version of this note.")
+    return "\n".join(lines)
+
+
 def _listing(rows: list[dict], count: int | None = None) -> str:
     if not rows:
         return ("🙂: I haven’t saved anything for you yet." if count is not None
@@ -110,11 +153,7 @@ def _listing(rows: list[dict], count: int | None = None) -> str:
         intro = f"🙂: I’m showing {len(rows)} of your {count} saved notes."
     lines = [intro]
     for row in rows:
-        text = " ".join(redact_text(row.get("memory") or "").split())
-        # A stored note cannot introduce a delivery or thinking tag.
-        text = text.replace("<", "‹").replace(">", "›")
-        if len(text) > 220:
-            text = text[:219] + "…"
+        text = _note_text(row)
         marker = "★ " if row.get("pinned") else ""
         lines.append(f"• {str(row['id'])[:8]}  {marker}{text}")
     return "\n".join(lines)
@@ -127,6 +166,8 @@ def answer_memory_request(owner, request: tuple[str, str], user_id: str) -> str:
     if mem is None or mem.get_user_id() != user_id or user_id == "guest":
         return "😟: I can’t open your personal notes right now. Please check that you’re signed in."
     try:
+        if command in {"note_history", "/memory-history"}:
+            return _note_history(mem, command, arg, user_id)
         if command == "/memory":
             if arg:
                 return "🙂: Use /recall followed by what you’d like me to look up."

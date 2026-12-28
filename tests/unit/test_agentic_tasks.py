@@ -383,3 +383,22 @@ def test_task_list_keeps_older_open_work_visible():
         with open_task("rowan", goal=f"Completed item {i}") as run:
             run.finish(True)
     assert task_overview("rowan").splitlines()[1].startswith(f"• {tid}")
+
+
+def test_menu_search_changes_the_next_step_and_cannot_run_sibling_calls(monkeypatch, loop):
+    names = ["final_answer", "save_note", "lookup_wildflowers"] + [f"lookup_{n}" for n in range(15)]
+    monkeypatch.setattr(ag, "tool_schemas", lambda: [{"function": {"name": name}} for name in names])
+    monkeypatch.setattr(ag, "execute_tool_with_policy", lambda *a, **kw: pytest.fail("unexpected dispatch"))
+    calls = []
+    def model(owner, messages, tools, callback):
+        present = {t["function"]["name"] for t in tools}
+        calls.append(present)
+        if len(calls) == 1:
+            assert "find_tools" in present
+            return _message(calls=[("find_tools", '{"query":"lookup_13"}'), ("save_note", "{}")]), None
+        assert "lookup_13" in present and "lookup_13" not in calls[0]
+        assert "Skipped" in messages[-1]["content"]
+        return _message("I found the matching tool."), None
+    monkeypatch.setattr(ag, "_stream_agent_message", model)
+    ag.run_agentic_chat(loop, "find a tool for flora", include_history=False)
+    assert len(calls) == 2

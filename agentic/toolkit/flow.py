@@ -1496,7 +1496,7 @@ def _deliver_via_adapter(service: str, chat_id: str, message: str) -> str:
     Resolves the live adapter instance started by start_background_adapters().
     When `chat_id` is empty, falls back to the adapter's most recent inbound
     conversation (normally the owner). Never raises — returns a JSON result.
-    Two-way channels are owner-to-Aiko, so no approval gate applies here.
+    Agent-initiated sends require approval in the tool dispatcher.
     """
     text = (message or "").strip()
     if not text:
@@ -1990,8 +1990,8 @@ def whatsapp_send(
     _spec("telegram_send", "Telegram: send a message via Aiko's Telegram bot."),
     description="Send a Telegram message through the running Telegram adapter. "
                 "chat_id defaults to the most recent Telegram conversation (the owner). "
-                "Two-way channel — no approval needed.",
-    always_on=True,
+                "Requires approval.",
+    needs_approval=True,
     graph=True, react=True, domain="social",
 )
 def telegram_send(
@@ -2017,8 +2017,8 @@ def telegram_send(
     _spec("discord_send", "Discord: send a message via Aiko's Discord bot."),
     description="Send a Discord message through the running Discord adapter. "
                 "chat_id defaults to the most recent Discord conversation (the owner). "
-                "Two-way channel — no approval needed.",
-    always_on=True,
+                "Requires approval.",
+    needs_approval=True,
     graph=True, react=True, domain="social",
 )
 def discord_send(
@@ -2044,8 +2044,8 @@ def discord_send(
     _spec("slack_send", "Slack: send a message via Aiko's Slack app."),
     description="Send a Slack message through the running Slack adapter. "
                 "chat_id defaults to the most recent Slack conversation (the owner). "
-                "Two-way channel — no approval needed.",
-    always_on=True,
+                "Requires approval.",
+    needs_approval=True,
     graph=True, react=True, domain="social",
 )
 def slack_send(
@@ -2071,8 +2071,8 @@ def slack_send(
     _spec("matrix_send", "Matrix: send a message via Aiko's Matrix client."),
     description="Send a Matrix message through the running Matrix adapter. "
                 "chat_id defaults to the most recent Matrix conversation (the owner). "
-                "Two-way channel — no approval needed.",
-    always_on=True,
+                "Requires approval.",
+    needs_approval=True,
     graph=True, react=True, domain="social",
 )
 def matrix_send(
@@ -2098,7 +2098,7 @@ def matrix_send(
     _spec("email_send", "Email: send an email to the owner (or a given address)."),
     description="Send an email via Aiko's mail bridge. Recipient defaults to "
                 "the owner's AIKO_EMAIL. Best-effort — check ok in the result.",
-    always_on=True,
+    needs_approval=True,
     graph=True, react=True, domain="email",
 )
 def email_send(

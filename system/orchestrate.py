@@ -1557,8 +1557,8 @@ def run_session(ui, args) -> None:
 
             cmd = user_input.strip().lower()
             command = cmd.split(maxsplit=1)[0] if cmd else ""
-            routed_commands = {"/remember", "/memory", "/recall", "/correct", "/think", "/web",
-                               "/task", "/tasks", "/resume", "/resolve-task"}
+            routed_commands = {"/remember", "/memory", "/memory-history", "/recall", "/correct", "/think", "/web",
+                               "/reflect", "/task", "/tasks", "/resume", "/resolve-task"}
             if user_input.startswith('/') and command not in routed_commands and cmd not in {"/clear", "/reset"}:
 
                 if cmd in ('/quit', '/exit'):
@@ -1642,8 +1642,10 @@ def run_session(ui, args) -> None:
                         '/clear                   — wipe long-term memories',
                         '/remember [fact]         — pin a fact or the last exchange',
                         '/memory                  — list recent notes and IDs',
+                        '/memory-history <id>     — compare the current note with earlier versions',
                         '/recall <topic>          — find matching notes',
                         '/correct <id> <fact>     — replace a note and retain its history',
+                        '/reflect                 — review my simulated mood, preferences and recent results',
                         '/task <goal>             — work on a task with tools',
                         '/tasks                   — check recent task progress',
                         '/resume <id> [answer]    — continue unfinished work or answer Aiko',

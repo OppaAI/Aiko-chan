@@ -37,6 +37,7 @@ def _net_think() -> AikoThink:
     think._reasoning = False
     think._get_speak = lambda: None
     think._current_system_prompt = lambda *a, **kw: "SYS"
+    think._persona_core = lambda: "SYS"
     think._current_system_prompt_parts = lambda *a, **kw: ("SYS", "")
     return think
 

@@ -212,6 +212,7 @@ uv run python main.py --clear-mem # wipe all memories and exit
 | `/memory` | List recent personal notes and their IDs |
 | `/clear` | Wipe all long-term memories |
 | `/remember [fact]` | Pin a fact or the last exchange. “Remember that …” also works for a single fact |
+| `/memory-history <id>` | Compare a current note with up to three earlier versions |
 | `/recall <topic>` | Find relevant personal notes |
 | `/correct <id> <fact>` | Replace a note and retain its history |
 | `/task <goal>` | Start a tracked tool task |
@@ -228,6 +229,8 @@ uv run python main.py --clear-mem # wipe all memories and exit
 Ask “What do you remember about my bike?” to look up saved notes. To replace
 a pinned note, say `Aiko, update your note from "My bike is copper." to "My bike is yellow."`
 Aiko updates it when the old quote identifies exactly one active pinned note.
+Ask “How has your memory of my bike changed?” to compare the current note
+with its earlier versions. If multiple notes match, choose an ID from `/recall`.
 
 Tasks are saved per user and can be resumed after restarting Aiko. A paused
 task can continue from recorded steps. Completed write tools stay disabled

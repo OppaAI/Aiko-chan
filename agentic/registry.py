@@ -11,6 +11,8 @@ Graph execution loops.
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
+from functools import lru_cache
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Type
 
@@ -24,11 +26,23 @@ from system.config import load_yaml
 
 log = logging.getLogger(__name__)
 
-APPROVAL_REQUIRED_TOOLS = ("post_job_post_social", "post_photo_social", "post_video_social", "post_to_social")
-# Code-writing tools always require human approval, even if tools.yaml drifts.
-# (The @tool() decorator ignores needs_approval kwargs when a catalog entry
-# already exists, so this post-hoc enforcement is the durable gate.)
-CODE_WRITE_APPROVAL_TOOLS = ("repo_write_file", "repo_replace_text", "code_apply_patch", "opencode_coder")
+APPROVAL_REQUIRED_TOOLS = (
+    "post_job_post_social", "post_photo_social", "post_video_social", "post_to_social",
+    "email_send", "reply_owner_email", "telegram_send", "discord_send", "slack_send", "matrix_send",
+    "code_run_tests", "shell_run", "ssh_run", "sandbox_run", "codebase_ingest",
+)
+CODE_WRITE_APPROVAL_TOOLS = (
+    "repo_write_file", "repo_replace_text", "code_apply_patch", "code_apply_correction", "opencode_coder",
+)
+PROTECTED_TOOLS = frozenset(APPROVAL_REQUIRED_TOOLS + CODE_WRITE_APPROVAL_TOOLS)
+
+
+@lru_cache(maxsize=128)
+def _model_schema(model: Type[BaseModel]) -> dict[str, Any]:
+    """Cache expensive Pydantic schema generation, never per-user values."""
+    schema = model.model_json_schema()
+    schema.setdefault("type", "object")
+    return schema
 
 
 @dataclass
@@ -55,10 +69,7 @@ class ToolSpec:
             return None
         if BaseModel is None:
             raise RuntimeError("pydantic is required for ToolSpec args_model/output_model")
-        schema = model.model_json_schema()
-        schema.setdefault("type", "object")
-        return schema
-
+        return deepcopy(_model_schema(model))
 
     def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate/coerce tool arguments using args_model when configured."""
@@ -83,7 +94,7 @@ class ToolSpec:
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Convert ToolSpec to OpenAI function schema format."""
-        parameters = self._model_json_schema(self.args_model) or {"type": "object", "properties": self.props or {}}
+        parameters = self._model_json_schema(self.args_model) or {"type": "object", "properties": deepcopy(self.props) or {}}
         s = {
             "type": "function",
             "function": {
@@ -156,10 +167,7 @@ def _attach_builtin_arg_models() -> None:
 
 
 _attach_builtin_arg_models()
-for _approval_tool in APPROVAL_REQUIRED_TOOLS:
-    if _approval_tool in TOOLS:
-        TOOLS[_approval_tool].needs_approval = True
-for _approval_tool in CODE_WRITE_APPROVAL_TOOLS:
+for _approval_tool in PROTECTED_TOOLS:
     if _approval_tool in TOOLS:
         TOOLS[_approval_tool].needs_approval = True
 
@@ -204,7 +212,7 @@ class ToolRegistry:
             skill=skill,
             args_model=args_model,
             output_model=output_model,
-            needs_approval=needs_approval,
+            needs_approval=needs_approval or name in PROTECTED_TOOLS,
         )
         self._tools[name] = spec
         self.revision += 1

@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import json
 import re
+import sqlite3
 import time
 import uuid
 from contextlib import closing, contextmanager
@@ -85,7 +86,8 @@ def task_request(text: str) -> tuple[str, str] | None:
     phrase = re.sub(r"^(?:hey )?aiko[, ]+", "", phrase)
     if phrase in {"continue my task", "resume my task"}:
         return "/resume", ""
-    if phrase in {"where did we leave off", "what were we working on", "what tasks are still open"}:
+    if phrase in {"where did we leave off", "what were we working on", "what tasks are still open",
+                  "what are you working on", "what are we working on"}:
         return "recap", ""
     if match := _TASK_ANSWER.fullmatch(text):
         return "answer", match[1].strip()
@@ -334,6 +336,21 @@ def resolve_task(uid: str, task_id: str, outcome: str) -> str:
         )
     report = "finished" if completed else "didn’t run"
     return f"🙂: I recorded your confirmation that {pending} {report}. Use /resume {task_id} to continue."
+
+
+def open_task_count(uid: str) -> int | None:
+    """Return a count for reflection without loading goal text or creating a journal."""
+    if not uid or uid == "guest":
+        return None
+    try:
+        if not user_state_path("agentic/tasks.db", user_id=uid).is_file():
+            return 0
+        with closing(_open(uid)) as db:
+            return db.execute(
+                "SELECT count(*) FROM tasks WHERE owner=? AND status!='done'", (uid,),
+            ).fetchone()[0]
+    except (OSError, sqlite3.Error, TaskUnavailable):
+        return None
 
 
 def task_overview(uid, task_id=""):

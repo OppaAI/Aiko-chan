@@ -196,7 +196,11 @@ def test_scheduled_tool_checks_current_user_before_invocation(monkeypatch):
 
     calls = []
     monkeypatch.setattr(agentic, "current_user_id", lambda: "stage6-tool-user")
-    monkeypatch.setattr(agentic, "_TOOLS", {"scheduled": ({}, lambda args: calls.append(args) or "completed")})
+    from agentic.registry import ToolSpec
+    scheduled = ToolSpec("scheduled", "test", handler=lambda args: calls.append(args) or "completed")
+    monkeypatch.setitem(agentic.registry._tools, "scheduled", scheduled)
+    monkeypatch.setattr(agentic, "_gate_tool_call", lambda *a, **kw: None)
+    monkeypatch.setattr(agentic, "_preference_requires_approval", lambda name: False)
     monkeypatch.setattr(gf_global, "should_cancel_tools", lambda uid: calls.append(uid) or True)
 
     assert agentic.invoke_registered_tool("scheduled", {"arg": 1}) == {"skipped": True, "reason": "gf_interrupt"}

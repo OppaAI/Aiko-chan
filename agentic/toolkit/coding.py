@@ -45,6 +45,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
 
 from agentic.registry import TOOLS, tool
@@ -287,19 +288,18 @@ def code_apply_correction(correction: str = "") -> str:
     domain="coding",
 )
 def code_run_tests(target: str = "tests/unit/test_agentic_graph_engine.py", extra: str = "-q") -> str:
-    """Single pytest invocation. No network, no coverage HTML — Jetson-safe."""
+    """Run approved repository tests on the host. Tests can execute arbitrary code."""
     try:
         target = (target or "tests/unit").strip()[:300] or "tests/unit"
         # Confine: must stay inside repo, must look like a test path.
         if target.startswith("-") or ";" in target or "&" in target or "|" in target:
             return json_block("code_run_tests", {"ok": False, "error": "invalid target"})
-        tpath = (REPO_ROOT / target.lstrip("/\\")).resolve()
+        tpath = (REPO_ROOT / target).resolve()
         if tpath != REPO_ROOT and REPO_ROOT not in tpath.parents:
             return json_block("code_run_tests", {"ok": False, "error": "target escapes repository"})
-        cmd = [sys.executable, "-m", "pytest", target, "-x", (extra or "").strip() if (extra or "").strip() in {"-q", "-qq", "-v"} else "-q"]
-        # Keep flags minimal: caller extra is allowlisted, not raw shell.
-        if (extra or "").strip() in {"-q", "-qq", "-v"}:
-            pass  # already quiet
+        verbosity = (extra or "").strip()
+        cmd = [sys.executable, "-m", "pytest", "-x",
+               verbosity if verbosity in {"-q", "-qq", "-v"} else "-q", "--", str(tpath)]
         start = time.monotonic()
         proc = _run_bounded(cmd, cwd=REPO_ROOT, timeout=TEST_TIMEOUT, output_chars=TEST_TAIL_CHARS)
         elapsed = round(time.monotonic() - start, 1)
@@ -363,23 +363,12 @@ SANDBOX_OUTPUT_CHARS = 2000
     needs_approval=True,
 )
 def sandbox_run(relative_path: str, args: str = "", timeout: int = SANDBOX_TIMEOUT) -> str:
-    """Run a Python file from the repo in a confined subprocess.
+    """Run a standalone Python file or one Playground goal in an offline container.
 
-    The script must already exist in the repo (write it with
-    code_apply_patch first). It runs with:
-      - cwd confined to the repo root
-      - wall-clock timeout (default 30s, max 120s)
-      - stdout/stderr captured, capped at 2000 chars each
-      - PYTHONSAFEPATH=1, no bytecode writing
-
-    No network access is blocked at this layer (use firewall rules for
-    that); the confinement is path + time + output size.
-
-    Args:
-        relative_path: repo-relative path to a .py file.
-        args: optional space-separated arguments (no shell metachars).
-        timeout: seconds, clamped to [1, 120].
+    Script-side writes are temporary. Use approved file tools to persist artifacts.
     """
+    from system.playground_sandbox import run_isolated
+
     try:
         if not relative_path or not relative_path.strip():
             return json_block("sandbox_run", {"ok": False, "error": "path required"})
@@ -392,29 +381,14 @@ def sandbox_run(relative_path: str, args: str = "", timeout: int = SANDBOX_TIMEO
         if not path.is_file() or path.suffix.lower() != ".py":
             return json_block("sandbox_run", {"ok": False, "error": "not a Python file in repo"})
         timeout = max(1, min(int(timeout or SANDBOX_TIMEOUT), 120))
-        cmd = [sys.executable, str(path)]
-        if (args or "").strip():
-            cmd.extend((args or "").strip().split()[:20])  # max 20 args
-
-        cwd = REPO_ROOT
-        playground_run = REPO_ROOT not in path.parents
-        if playground_run:
+        playground = None
+        if REPO_ROOT not in path.parents:
             from system.playground import playground_dir
-            cwd = playground_dir().resolve()
-            runner = (cwd / "sandbox" / "run.py").resolve()
-            if runner.parent != cwd / "sandbox" or not runner.is_file():
-                raise ValueError("Playground sandbox/run.py is missing or outside the checkout")
-            cmd = [sys.executable, str(runner), str(path), "--timeout", str(timeout), "--", *cmd[2:]]
-
-        env = dict(__import__("os").environ)
-        env["PYTHONSAFEPATH"] = "1"
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-
+            playground = playground_dir().resolve()
         start = time.monotonic()
-        proc = _run_bounded(cmd, cwd=cwd, env=env, output_chars=65536 if playground_run else SANDBOX_OUTPUT_CHARS,
-                            timeout=timeout + 5 if playground_run else timeout)
+        proc = run_isolated(path, (args or "").split()[:20], timeout, _run_bounded, playground=playground)
         elapsed = round(time.monotonic() - start, 1)
-        if playground_run:
+        if playground is not None:
             # The Playground runner exits zero even when the script fails.
             # Its JSON result, not the wrapper exit status, proves success.
             summary = json.loads(proc.stdout)
@@ -502,7 +476,7 @@ def ssh_run(host_id: str = "", command: str = "", timeout: int = SSH_TIMEOUT) ->
             f"{cfg['user']}@{cfg['host']}",
             cmd_text,
         ]
-        log.info("ssh_run host=%s cmd=%.120s", host_id, cmd_text)
+        log.info("ssh_run host=%s", host_id)
         start = time.monotonic()
         proc = _run_bounded(ssh_cmd, timeout=timeout, output_chars=SSH_OUTPUT_CHARS)
         elapsed = round(time.monotonic() - start, 1)
@@ -638,7 +612,7 @@ def shell_run(command: str = "", cwd: str = "", timeout: int = SHELL_TIMEOUT) ->
         lowered = f" {cmd_text.lower()} "
         for bad in _SHELL_DENYLIST:
             if bad in lowered:
-                log.warning("shell_run blocked denylisted pattern: %.60s", cmd_text)
+                log.warning("shell_run blocked a denylisted pattern")
                 return json_block("shell_run", {"ok": False,
                     "error": f"blocked: command contains denylisted pattern '{bad}'"})
 
@@ -653,7 +627,7 @@ def shell_run(command: str = "", cwd: str = "", timeout: int = SHELL_TIMEOUT) ->
 
         timeout = max(5, min(int(timeout or SHELL_TIMEOUT), 300))
         readonly = _shell_is_readonly(cmd_text)
-        log.info("shell_run readonly=%s cwd=%s cmd=%.150s", readonly, workdir, cmd_text)
+        log.info("shell_run readonly=%s", readonly)
 
         proc = _run_bounded(cmd_text, shell=True, cwd=workdir, timeout=timeout,
                             output_chars=SHELL_OUTPUT_CHARS, executable="/bin/bash")
@@ -671,6 +645,29 @@ def shell_run(command: str = "", cwd: str = "", timeout: int = SHELL_TIMEOUT) ->
         return json_block("shell_run", {"ok": False, "error": str(e)[:300]})
 
 
+class _NoBridgeRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward a bridge credential or prompt to a redirect target."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _bridge_endpoint() -> str:
+    url = (os.getenv("AIKO_OPENCODE_URL") or "http://127.0.0.1:8793/coder").strip()
+    parsed = urllib.parse.urlsplit(url)
+    loopback = parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment or parsed.path != "/coder"
+            or not (parsed.scheme == "https" or parsed.scheme == "http" and loopback)):
+        raise ValueError("OpenCode requires HTTPS or a loopback /coder endpoint over a trusted local tunnel.")
+    return url
+
+
+def _open_bridge(request, *, timeout):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoBridgeRedirect())
+    return opener.open(request, timeout=timeout)
+
+
 @tool(
     _spec("opencode_coder", "Run a coding task with OpenCode on the PC (APPROVAL REQUIRED)."),
     description=(
@@ -686,27 +683,37 @@ def shell_run(command: str = "", cwd: str = "", timeout: int = SHELL_TIMEOUT) ->
 )
 def opencode_coder(
     prompt: str = "",
-    workdir: str = "/home/oppa-ai/AGi",
+    workdir: str = "",
     timeout: int = 300,
     model: str = "",
     worktree: bool = True,
-    auto: bool = True,
+    auto: bool = False,
     playground_path: str = "",
 ) -> str:
-    """Delegate a coding task to OpenCode on the PC.
+    """Send an approved coding task to a configured isolated PC worktree."""
+    from cognition.memory.redaction import redact_data, redact_text
 
-    The PC bridge must be running on AIKO_OPENCODE_URL (default
-    http://192.168.55.100:8793/coder) with the shared token in
-    AIKO_OPENCODE_TOKEN or ~/.aiko/opencode_coder.token.
-    """
+    token = ""
     try:
         prompt = (prompt or "").strip()
         if not prompt:
             return json_block("opencode_coder", {"ok": False, "error": "prompt required"})
+        if len(prompt) > 20000:
+            raise ValueError("The OpenCode request is too long.")
+        if redact_text(prompt) != prompt:
+            raise ValueError("Remove credentials from the coding request.")
+        url = _bridge_endpoint()
+        source = os.getenv("AIKO_OPENCODE_SOURCE_DIR") or str(Path.home() / "Aiko-chan")
+        if not Path(source).is_absolute() or (workdir and workdir != source):
+            raise ValueError("Only the configured Aiko source checkout is available to OpenCode.")
+        if not playground_path and (not worktree or auto):
+            raise ValueError("OpenCode requires an isolated worktree and interactive permission checks.")
+        configured_model = os.getenv("AIKO_OPENCODE_MODEL", "")
+        if model and model != configured_model:
+            raise ValueError("Set the coding model in AIKO_OPENCODE_MODEL.")
         draft_path = None
         options = {}
         if playground_path:
-            from cognition.memory.redaction import redact_text
             from system.playground import playground_work_path
 
             draft_path = playground_work_path(playground_path)
@@ -715,8 +722,6 @@ def opencode_coder(
                 raise ValueError(error)
             if draft_path.exists():
                 raise ValueError("Choose a new Playground file. That path already exists.")
-            if redact_text(prompt) != prompt:
-                raise ValueError("Remove credentials from the coding request.")
             kind = "a Git unified diff for review" if draft_path.suffix.lower() == ".patch" else "the complete file text"
             prompt = (
                 "Inspect the source checkout with read-only tools. Do not edit files or run commands. "
@@ -727,12 +732,8 @@ def opencode_coder(
             )
             if len(prompt) > 20000:
                 raise ValueError("The Playground coding request is too long.")
-            workdir = os.getenv("AIKO_OPENCODE_SOURCE_DIR") or "/home/oppa-ai/Aiko-chan"
-            model = model or os.getenv("AIKO_OPENCODE_MODEL", "")
-            worktree, auto = True, False
             options["agent"] = "plan"
         timeout = max(5, min(int(timeout or 300), 900))
-        url = (os.getenv("AIKO_OPENCODE_URL") or "http://192.168.55.100:8793/coder").strip()
         token = (os.getenv("AIKO_OPENCODE_TOKEN") or "").strip()
         if not token:
             token_path = Path(os.path.expanduser("~/.aiko/opencode_coder.token"))
@@ -745,11 +746,11 @@ def opencode_coder(
             })
         payload = {
             "prompt": prompt[:20000],
-            "workdir": workdir or "/home/oppa-ai/AGi",
+            "workdir": source,
             "timeout": timeout,
-            "model": model or "",
-            "worktree": bool(worktree),
-            "auto": bool(auto),
+            "model": configured_model,
+            "worktree": True,
+            "auto": False,
             **options,
         }
         req = urllib.request.Request(
@@ -758,17 +759,19 @@ def opencode_coder(
             headers={"Content-Type": "application/json", "X-OpenCode-Token": token},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout + 30) as resp:
-            raw = resp.read(2_000_001).decode("utf-8", errors="replace")
+        with _open_bridge(req, timeout=timeout + 30) as resp:
+            raw = resp.read(2_000_001)
         if len(raw) > 2_000_000:
             return json_block("opencode_coder", {"ok": False,
                 "error": "bridge response exceeded the 2MB read cap; retry with a smaller task"})
-        result = json.loads(raw)
-        if not isinstance(result, dict):
-            result = {"ok": False, "error": "bridge returned a non-object"}
+        if token.encode() in raw:
+            raise ValueError("OpenCode returned its bridge credential. Response discarded.")
+        result = json.loads(raw.decode("utf-8"))
+        if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+            raise ValueError("OpenCode returned an invalid status.")
         if draft_path is not None:
             if result.get("ok") is not True:
-                raise ValueError(result.get("error") or "OpenCode could not draft the file.")
+                raise ValueError("OpenCode could not draft the file.")
             draft = json.loads(result.get("text") or "{}")
             content = draft.get("content") if isinstance(draft, dict) else None
             if not isinstance(content, str) or not content.strip() or len(content) > 12000:
@@ -790,12 +793,17 @@ def opencode_coder(
             _atomic_write_text(draft_path, content, overwrite=False)
             result = {"ok": True, "path": str(draft_path), "session_id": result.get("session_id")}
         result["bridge"] = "opencode-coder"
-        return json_block("opencode_coder", result)
+        return json_block("opencode_coder", redact_data(result))
     except urllib.error.HTTPError as exc:
-        body = exc.read(2000).decode("utf-8", errors="replace")
-        return json_block("opencode_coder", {"ok": False, "error": f"bridge HTTP {exc.code}: {body[:500]}"})
-    except Exception as e:
-        return json_block("opencode_coder", {"ok": False, "error": str(e)[:500]})
+        exc.close()
+        return json_block("opencode_coder", {"ok": False, "error": f"bridge HTTP {exc.code}"})
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return json_block("opencode_coder", {"ok": False, "error": "Invalid OpenCode response."})
+    except ValueError as exc:
+        reason = str(exc).replace(token, "[redacted]") if token else str(exc)
+        return json_block("opencode_coder", {"ok": False, "error": redact_text(reason)[:300]})
+    except Exception as exc:
+        return json_block("opencode_coder", {"ok": False, "error": f"OpenCode bridge failed ({type(exc).__name__})."})
 
 
 __all__ = ["code_plan", "code_diff_preview", "code_apply_patch", "code_apply_correction",

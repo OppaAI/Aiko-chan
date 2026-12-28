@@ -39,6 +39,7 @@ def _stream_think(monkeypatch, speak):
     think._memorize_lock = threading.Lock()
     think._get_speak = lambda: speak
     think._current_system_prompt = lambda *a, **kw: "SYS"
+    think._persona_core = lambda: "SYS"
     think._current_system_prompt_parts = lambda *a, **kw: ("SYS", "")
     think._sanitize_history = lambda history: history
     think._store_async = lambda *a, **kw: None

@@ -82,8 +82,8 @@ _CAPABILITY_TOOL_DOMAINS: dict[str, tuple[str, ...]] = {
     "social": ("social", "email"),
     "it_ops": ("it_ops",),
     "note_taking": ("planning", "note"),
-    "weather": ("weather",),
-    "coding": ("coding", "codebase", "repo"),
+    "weather": ("weather", "research"),
+    "coding": ("coding", "codebase", "repo", "self_improve"),
     "everyday": ("everyday", "scheduling"),
     "multi_agent": ("multi_agent", "research"),
 }
@@ -100,10 +100,12 @@ _CAPABILITY_SYSTEM_OVERLAYS: dict[str, str] = {
     "social": "Draft/post social content only under explicit request and approval gates.",
     "it_ops": "Run read-only diagnostics and report findings; propose fixes but never apply them unprompted.",
     "note_taking": "Persist notes and checklists via save_note/create_checklist; confirm the saved location.",
-    "weather": "Aurora and space-weather outlooks via the aurora_forecast playbook; report visibility plainly.",
-    "coding": "Inspect repository files before proposing changes; show diff previews before applying patches. "
+    "weather": "Use aurora_forecast only for space weather. For a local forecast, look up the place and date.",
+    "coding": "Inspect existing code before patching and show the diff. For a new Playground script call "
+              "repo_write_file(relative_path='work/<goal>/main.py', content=source) FIRST. "
+              "Run the saved script with sandbox_run only after the write succeeds. "
               "When the user requests OpenCode output in Aiko-Playground, call opencode_coder with playground_path.",
-    "everyday": "Briefings, summaries, and translations; save artifacts to notes and confirm the saved location.",
+    "everyday": "Use the conversion, summary, or translation tool directly. Save a note only when asked.",
     "multi_agent": "Delegate to subagent teams for parallel investigation; combine their findings into one answer.",
 }
 
@@ -216,7 +218,15 @@ _CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "photo": ("photo", "photos", "image", "images", "camera", "ingest", "inbox"),
     "repo": ("repo", "repository", "source file", "codebase", "refactor", "debug", "patch", "implement", "unit test"),
     "job_hunt": ("job", "jobs", "job boards", "role", "remote", "hiring"),
-    "social": ("youtube", "threads", "bluesky", "mastodon", "pixelfed", "post", "publish", "social",
+    "coding": ("python", "coding", "write code", "write a script", "implement", "patch", "debug", "refactor",
+               "sandbox", "playground", "opencode", "pytest", "unit tests", "unit test", "run tests", "fix a bug"),
+    "it_ops": ("disk space", "disk usage", "free memory", "ram usage", "system health", "cpu usage",
+               "large files", "running processes", "system logs", "service status", "docker containers"),
+    "note_taking": ("save a note", "take a note", "make a note", "write a note", "checklist", "take notes"),
+    "everyday": ("convert", "translate", "translation", "summarize", "summarise", "unit conversion"),
+    "weather": ("weather", "forecast", "northern lights", "aurora forecast"),
+    "multi_agent": ("multi agent", "agent team", "delegate to agents", "subagents", "parallel agents"),
+    "social": ("telegram", "discord", "slack", "matrix message", "youtube", "threads", "bluesky", "mastodon", "pixelfed", "post", "publish", "social",
                "email", "mail", "protonmail", "inbox", "send a message", "send an email", "send an email to", "send a message to"),
 }
 
@@ -364,7 +374,10 @@ def match_capabilities(
     redundant embedding HTTP call when provided.
     """
     folded = user_input.casefold()
-    explicit_opencode = _term_matches(folded, "use opencode")
+    # Preserve clear action requests even if the embedding only matched
+    # another part of a compound request (e.g. "translate ... and email").
+    explicit = [cid for cid, terms in _CAPABILITY_KEYWORDS.items()
+                if cid in CAPABILITIES and _capability_text_matches(folded, terms)]
     if embedder is not None:
         try:
             if query_vector is not None:
@@ -378,17 +391,12 @@ def match_capabilities(
                 score = float(np.dot(query_vec, trig_vec))
                 if score >= threshold:
                     matched.append(cap.id)
-            if explicit_opencode and "coding" not in matched:
-                matched.append("coding")
-            return matched
+            if matched:
+                return list(dict.fromkeys(matched + explicit))
         except Exception:
             log.warning("capability: embedding matching failed, falling back to phrase matching")
-    phrase_matches = [cap.id for cap in CAPABILITIES.values() if _capability_text_matches(folded, cap.triggers)]
-    if explicit_opencode and "coding" not in phrase_matches:
-        phrase_matches.append("coding")
-    if phrase_matches:
-        return phrase_matches
-    return [cap_id for cap_id, terms in _CAPABILITY_KEYWORDS.items() if _capability_text_matches(folded, terms)]
+    phrases = [cap.id for cap in CAPABILITIES.values() if _capability_text_matches(folded, cap.triggers)]
+    return list(dict.fromkeys(phrases + explicit))
 
 
 def filtered_tool_schemas(all_schemas: list[dict], cap_ids: list[str]) -> list[dict]:

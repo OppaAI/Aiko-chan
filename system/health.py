@@ -98,6 +98,18 @@ def _read_sys_info() -> dict:
     return info
 
 
+def available_memory_mib() -> int | None:
+    """Linux estimate including reclaimable cache, without spawning a process."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("MemAvailable:"):
+                    return max(0, int(line.split()[1]) // 1024)
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def _ram_used_str() -> str:
     """
     Read current memory pressure from the kernel and return a live usage string.

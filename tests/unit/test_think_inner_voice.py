@@ -71,3 +71,18 @@ def think_and_state(monkeypatch):
     import cognition.attention as attention_mod
     monkeypatch.setattr(attention_mod, "for_identity", lambda identity: state)
     return think, state
+
+
+def test_conversation_only_injects_relevant_state(think_and_state, monkeypatch):
+    think, state = think_and_state
+    calls = []
+    monkeypatch.setattr("system.schedule.list_schedule_records", lambda **kw: calls.append(kw) or [])
+    state.record("When I vent, just listen.", "")
+    _, volatile = think._current_system_prompt_parts("I feel overwhelmed.")
+    assert "prefer a listener" in volatile
+    assert "<thinking>" not in volatile and "<self_model>" not in volatile
+    assert "No stable interaction" not in volatile and not calls
+    _, volatile = think._current_system_prompt_parts("What are your limits?")
+    assert "<self_model>" in volatile
+    think._current_system_prompt_parts("What is on my calendar?")
+    assert len(calls) == 1

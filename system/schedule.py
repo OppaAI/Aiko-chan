@@ -86,6 +86,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -103,6 +104,9 @@ from system.userspace import (
 )
 
 log = get_logger(__name__)
+
+# Propagates to tool pool workers while keeping interactive turns independent.
+scheduled_execution = ContextVar("aiko_scheduled_execution", default=False)
 
 _knowledge_folder_watcher = None  # KnowledgeFolderWatcher instance (lazy)
 
@@ -1136,6 +1140,29 @@ def delete_schedule_record(job_id: str, user_id: str | None = None) -> bool:
         return True
 
 
+def _background_memory_ready() -> bool:
+    """Defer discretionary work under pressure. Unknown telemetry is neutral."""
+    minimum = env_int("AIKO_IDLE_MIN_AVAILABLE_MB", 256)
+    if minimum <= 0:
+        return True
+    from system.health import available_memory_mib
+    available = available_memory_mib()
+    return available is None or available >= minimum
+
+
+def _defer_job(job: dict, tz_name: str) -> None:
+    """Never count a deferred occurrence as a completed action."""
+    now = bioclock.local_now(tz_name)
+    job["next_due"] = (
+        now + timedelta(seconds=60) if job.get("frequency") == "once"
+        else calculate_next_due(
+            job.get("time_of_day", "06:00"), job.get("frequency", "daily"),
+            tz_name, job.get("days_of_week"), after=now,
+            interval_seconds=job.get("interval_seconds"),
+        )
+    ).isoformat()
+
+
 def _idle_requirement_met(job: dict) -> bool:
     """Fail closed when idle tracking is unavailable or the user is active."""
     try:
@@ -2007,7 +2034,7 @@ class ScheduleRunner:
 
     def __init__(
         self,
-        on_due: Callable[[DueJob], None] | None = None,
+        on_due: Callable[[DueJob], bool | None] | None = None,
         memorize=None,
         generate_and_post_fn: Callable | None = None,
         consolidate_fn: Callable | None = None,
@@ -2767,21 +2794,10 @@ class ScheduleRunner:
                 )
                 if handler_name != "deep_study_stop" and should_cancel_scheduler(user_id):
                     continue
-                if job.get("requires_idle") and not _idle_requirement_met(job):
-                    now = bioclock.local_now(tz_name)
-                    # A skipped one-shot remains enabled; recurring jobs skip
-                    # this occurrence without claiming a successful dispatch.
-                    job["next_due"] = (
-                        now + timedelta(seconds=60) if job.get("frequency") == "once"
-                        else calculate_next_due(
-                            job.get("time_of_day", "06:00"),
-                            job.get("frequency", "daily"),
-                            tz_name,
-                            job.get("days_of_week"),
-                            after=now,
-                            interval_seconds=job.get("interval_seconds"),
-                        )
-                    ).isoformat()
+                discretionary = job.get("requires_idle") or job.get("worker_mode")
+                if (job.get("requires_idle") and not _idle_requirement_met(job)
+                        or discretionary and job.get("action") != "announce" and not _background_memory_ready()):
+                    _defer_job(job, tz_name)
                     changed = True
                     continue
                 if handler_name and handler_name in _SYSTEM_HANDLERS:
@@ -2841,22 +2857,23 @@ class ScheduleRunner:
                 break
             if self._on_due:
                 try:
-                    self._on_due(event)
+                    disposition = self._on_due(event)
+                    if disposition is False:
+                        _defer_job(job, tz_name)
+                        _write_all(jobs, user_id=user_id)
+                        continue
                 except Exception:
                     log.exception("Scheduled job handler failed for %s", event.title or event.id or "?")
                     continue
                 completed_at = bioclock.local_now(tz_name)
                 job["last_ran_at"] = completed_at.isoformat()
-                # Inner-speech write path: reflect on the completed job so
-                # future similar tasks benefit. Daemon thread — never blocks
-                # the sequential job loop.
-                try:
-                    _reflect_on_completed_job(
-                        user_id,
-                        event.title or event.id or "scheduled job",
-                    )
-                except Exception:
-                    pass
+                # True means queued asynchronously. A queued worker is
+                # not evidence of completion. Its tool ledger owns outcomes.
+                if disposition is None:
+                    try:
+                        _reflect_on_completed_job(user_id, event.title or event.id or "scheduled job")
+                    except Exception:
+                        pass
                 if job.get("frequency") == "once":
                     job["enabled"] = False
                 else:
@@ -3087,7 +3104,7 @@ class ScheduleRunner:
 
 def start_scheduler(
     *,
-    on_due: Callable[[DueJob], None] | None = None,
+    on_due: Callable[[DueJob], bool | None] | None = None,
     memorize=None,
     think=None,
     timezone: str | None = None,

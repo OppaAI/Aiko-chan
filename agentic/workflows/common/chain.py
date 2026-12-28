@@ -51,6 +51,9 @@ def _coerce_output(raw: Any) -> Any:
     """Make a tool's raw output navigable: parse JSON strings to dicts."""
     if isinstance(raw, str):
         text = raw.strip()
+        header, sep, body = text.partition("\n")
+        if sep and header.startswith("[") and header.endswith("]") and body.lstrip().startswith(("{", "[")):
+            text = body.strip()
         if text.startswith(("{", "[")):
             try:
                 return json.loads(text)
@@ -176,7 +179,7 @@ def run_chain(
     Defensive by design: chains are validated at schedule creation, but a
     hand-edited schedule.json can bypass that. Malformed steps are recorded
     in ``errors`` and skipped — one bad step never aborts the rest of the
-    chain.
+    chain. Policy denials stop all remaining steps.
     """
     bindings: dict[str, Any] = {}
     ran: list[str] = []
@@ -204,9 +207,12 @@ def run_chain(
                     args = {}
                 try:
                     result = invoke(name, args)
+                except PermissionError:
+                    errors.append(f"{name}: action blocked by policy")
+                    raise
                 except Exception as exc:  # noqa: BLE001 — one bad tool must not kill the chain
                     errors.append(f"{name}: {exc}")
-                    log.warning("chain tool %r failed: %s", name, exc)
+                    log.warning("chain tool %r failed (%s)", name, type(exc).__name__)
                     continue
                 ran.append(name)
                 as_name = step.get("as")
@@ -226,5 +232,9 @@ def run_chain(
                 errors.append(f"step {idx}: has neither 'tool' nor 'if'; skipped")
                 log.warning("chain %s", errors[-1])
 
-    _run_steps(chain if isinstance(chain, list) else [], 0)
+    try:
+        _run_steps(chain if isinstance(chain, list) else [], 0)
+    except PermissionError:
+        # A policy refusal stops the whole chain, including enclosing branches.
+        pass
     return {"ok": not errors, "ran": ran, "skipped": skipped, "errors": errors}

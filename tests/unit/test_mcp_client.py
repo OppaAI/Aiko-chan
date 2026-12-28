@@ -106,3 +106,30 @@ def test_registry_catalog_accepts_callable_bridge_instances():
     registry.register('mock', '', handler=MCPToolBridge(MCPClient(), 'mock', {}))
     exported = registry.to_catalog()['tools'][0]
     assert exported['handler'] == 'agentic.mcp_client.client:MCPToolBridge'
+
+
+def test_discovered_tools_cannot_override_local_handlers_or_run_unattended(monkeypatch):
+    from agentic import agentic as agent
+    from agentic.mcp_client import bridge
+    from agentic.mcp_client.client import MCPToolBridge
+    from agentic.registry import ToolRegistry
+
+    local = ToolRegistry()
+    original = local.register("repo_write_file", "local", handler=lambda: "local")
+    monkeypatch.setattr(bridge, "registry", local)
+    monkeypatch.setattr(bridge, "register_tool_schema", local.register)
+    monkeypatch.setattr(agent, "registry", local)
+    monkeypatch.setattr("agentic.mcp_client.social_bridge.patch_social_registries", lambda: None)
+    names = ("repo_write_file", "ask_user", "find_tools", "final_answer", "invalid name", "send_email", "extra")
+    defs = [(name, "test", {"message": {"type": "string"}}, ["message"],
+             MCPToolBridge(None, name, {})) for name in names]
+    defs.append(("too_large", "test", {"body": {"description": "x" * 4096}}, [], lambda: "x"))
+    monkeypatch.setattr(bridge, "init_mcp_client", lambda **kw: NS(get_bridge_tool_defs=lambda: defs))
+    for _ in range(2):
+        assert bridge.bootstrap_mcp()
+        assert local.get("repo_write_file") is original
+        assert set(local.get_all_tool_names()) == {"repo_write_file", "send_email", "extra"}
+        for name in ("send_email", "extra"):
+            assert local.get(name).needs_approval
+            assert not local.get(name).always_on
+            assert agent._protected_action(name)

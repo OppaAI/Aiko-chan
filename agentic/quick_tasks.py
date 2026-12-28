@@ -200,6 +200,15 @@ def run_local(owner, request: LocalRequest, task_run=None) -> tuple[str, bool]:
             answer = _format(request, data)
             if not request.note_title:
                 return "🙂: " + answer, True
+            # Live GF interrupt first: keep the read-only answer, never
+            # write. Checking the note length limit first would replace
+            # the answer with a length error on an interrupted plan.
+            from cognition.fly_behavior import should_abort_plan
+            from system.userspace import current_user_id
+            uid = (getattr(owner, "user_id", None) or getattr(owner, "_user_id", None)
+                   or current_user_id())
+            if should_abort_plan(uid):
+                return f"🙂: {answer}\nI didn’t save the note because you interrupted.", False
             if len(answer) > min(AGENT_NOTE_MAX_CHARS, MAX_READ_CHARS, MAX_WRITE_CHARS):
                 return "🤔: The result is too long for one verified note. Please narrow the request.", False
             saved = execute("save_note", {"title": request.note_title, "content": answer}, write=True)

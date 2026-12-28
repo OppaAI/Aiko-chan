@@ -116,11 +116,27 @@ def _feedback_cue(text: str, preferences: dict) -> str:
     ):
         return ""
     style = preferences.get("feedback_style")
-    if re.search(r"\b(?:be gentle|gently|go easy on me)\b", text, re.I):
+    # Negated styles first: "do not challenge my assumptions" must not
+    # select challenge, and rejecting the stored default clears it.
+    negated = set()
+    if re.search(r"\b(?:do not|don't|dont|never|no need to|stop)\s+(?:please\s+)?"
+                 r"(?:challenge my assumptions|push back)\b", text, re.I):
+        negated.add("challenge")
+    # Imperative negation only: "my boss is not gentle/direct" describes
+    # another person and must not cancel an explicit "be gentle/direct".
+    if re.search(r"\b(?:do not|don't|dont|never|stop|no need to)\s+(?:please\s+)?(?:be\s+|being\s+)?gentle\b"
+                 r"|\byou\s+not\s+be\s+gentle\b|\bno need to go easy\b", text, re.I):
+        negated.add("gentle")
+    if re.search(r"\b(?:do not|don't|dont|never|stop|no need to)\s+(?:please\s+)?(?:be\s+|being\s+)?direct\b"
+                 r"|\byou\s+not\s+be\s+direct\b", text, re.I):
+        negated.add("direct")
+    if style in negated:
+        style = None
+    if "gentle" not in negated and re.search(r"\b(?:be gentle|gently|go easy on me)\b", text, re.I):
         style = "gentle"
-    elif re.search(r"\b(?:be direct|give it to me straight)\b", text, re.I):
+    elif "direct" not in negated and re.search(r"\b(?:be direct|give it to me straight)\b", text, re.I):
         style = "direct"
-    elif re.search(r"\b(?:challenge my assumptions|push back on)\b", text, re.I):
+    elif "challenge" not in negated and re.search(r"\b(?:challenge my assumptions|push back on)\b", text, re.I):
         style = "challenge"
     return {
         "challenge": "Test one consequential assumption against the evidence. Explain what would change your view. Avoid forced disagreement.",

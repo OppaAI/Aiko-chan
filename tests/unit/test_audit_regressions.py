@@ -13,7 +13,7 @@ def test_spreading_activation_has_bounded_weighted_hops(monkeypatch):
     assert entity.spread_activation(['b'], [('a', 'b', 1.0)], max_depth=1)['a'] > 0
 
 
-def test_attention_persist_replaces_shared_debounce_timer(monkeypatch):
+def test_attention_persist_batches_changes_on_one_bounded_timer(monkeypatch):
     from cognition import attention
     monkeypatch.setattr(attention, 'EDGE_COGNITION_PERSIST', True)
     monkeypatch.setattr(attention, '_persist_timer', None)
@@ -22,12 +22,26 @@ def test_attention_persist_replaces_shared_debounce_timer(monkeypatch):
     monkeypatch.setattr(attention.threading, 'Timer', Mock(return_value=timer))
     state = attention.EdgeCognitiveState.__new__(attention.EdgeCognitiveState)
     state._identity = 'audit-owner'
-    state.persist()
-    state.persist()
+    saves = Mock()
+    state._do_persist = saves
+    monkeypatch.setattr(attention, '_states', {'audit-owner': state})
+    for _ in range(100):
+        state.persist()
     assert attention._persist_pending == {'audit-owner'}
     assert attention._persist_timer is timer
-    assert timer.start.call_count == 2
+    timer.start.assert_called_once()
+    timer.cancel.assert_not_called()
+    attention._flush_persist_pending(scheduled=True)  # a stale timer has no claim
+    saves.assert_not_called()
+    attention.flush_all_persist()
     timer.cancel.assert_called_once()
+    saves.assert_called_once()
+    assert attention._persist_timer is None
+    state.persist()
+    assert timer.start.call_count == 2
+    monkeypatch.setattr(attention.threading, 'current_thread', lambda: timer)
+    attention._flush_persist_pending(scheduled=True)
+    assert saves.call_count == 2 and not attention._persist_pending
 
 
 def test_invalid_workflow_spec_falls_back_to_config(tmp_path, monkeypatch):

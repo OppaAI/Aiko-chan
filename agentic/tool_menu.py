@@ -17,6 +17,10 @@ SEARCH = {
 _ALWAYS = {"ask_user", "final_answer"}
 _STOP = frozenset("a an the for of to in on and or with my me is are this that please can you".split())
 _HINTS = (
+    (r"\b(?:calculate|arithmetic|percent of|percentage)\b|%\s+of\b", ("calculate",)),
+    (r"\b(?:days? (?:between|after|before|from)|date|calendar math)\b", ("calendar_math",)),
+    (r"\b(?:time ?zones?|what time|utc|gmt)\b|[0-9]:[0-9]{2}", ("convert_time",)),
+    (r"\b(?:csv|spreadsheet)\b", ("csv_summary",)),
     (r"\b(?:convert|conversion|miles?|kilomet(?:er|re)s?|fahrenheit|celsius)\b", ("unit_convert",)),
     (r"\b(?:translate|translation)\b", ("text_translate",)),
     (r"\b(?:summari[sz]e|summary)\b", ("text_summarize",)),

@@ -84,3 +84,89 @@ def test_reflection_task_summary_is_user_scoped(tmp_path, monkeypatch):
     assert "1 unfinished task" in reply and "Private" not in reply
     assert "unfinished" not in answer_reflection("overview", {}, user_id="charlie")
     assert "unfinished" not in answer_reflection("overview", {}, user_id="guest")
+
+
+def test_feedback_abridged_in_memory_and_reversible_across_restarts(tmp_path, monkeypatch):
+    import sqlite3
+    from cognition import attention
+    monkeypatch.setattr(attention, "EDGE_COGNITION_PERSIST", True)
+    db = tmp_path / "memory.db"
+    monkeypatch.setattr("cognition.memory.vecstore.connect_sqlite_db", lambda *a, **kw: sqlite3.connect(db))
+
+    first = EdgeCognitiveState("rowan")
+    first.record("Please be more formal.", "")
+    first.record("When I ask for feedback, challenge my assumptions.", "")
+    assert "tone" not in first.snapshot()["preferences"]
+    first._do_persist()
+    restored = EdgeCognitiveState("rowan")
+    restored.load_persistent()
+    restored.record("Please be more formal.", "")
+    snapshot = restored.snapshot()
+    assert snapshot["preferences"] == {"feedback_style": "challenge", "tone": "formal"}
+    reply = answer_reflection("learning", snapshot, user_id="rowan")
+    assert "asked me directly" in reply and "challenge" in reply
+    assert "repeated requests" in reply and "formal" in reply
+    other = EdgeCognitiveState("other")
+    other.load_persistent()
+    assert not other.snapshot()["preferences"]
+    restored.record("Forget my feedback preferences.", "")
+    restored._do_persist()
+    cleared = EdgeCognitiveState("rowan")
+    cleared.load_persistent()
+    assert cleared.snapshot()["preferences"] == {"tone": "formal"}
+    assert "feedback_style" not in cleared.snapshot()["preference_origins"]
+    cleared.record("Forget all my preferences.", "")
+    cleared._do_persist()
+    final = EdgeCognitiveState("rowan")
+    final.load_persistent()
+    assert not final._preference_counts and not final.snapshot()["preference_origins"]
+
+
+def test_feedback_requests_have_priority_and_keep_personality_contextual():
+    from cognition.reflection import style_request
+    state = EdgeCognitiveState()
+    state.record("From now on, challenge my assumptions.", "")
+    prefs = state.snapshot()["preferences"]
+    assert "assumption" in conversation_cue("What do you think of my plan?", prefs)
+    assert "gently" in conversation_cue("Review my plan and be gentle.", prefs)
+    assert "Listen first" in conversation_cue("I need to vent. Just listen.", prefs)
+    assert not conversation_cue("What time is it?", prefs)
+    assert "challenge" in prefs["feedback_style"]
+    assert style_request('Translate "when I ask for feedback, be direct".') is None
+    assert style_request("When I ask for feedback, be direct and send an email") is None
+    state.record("When I ask for feedback, be gentle.", "")
+    assert state.snapshot()["preferences"] == {"feedback_style": "gentle"}
+    state.record("Forget my response style preferences.", "")
+    assert not state.snapshot()["preferences"]
+
+
+def test_one_off_requests_and_repeated_tasks_are_not_enduring_preferences():
+    state = EdgeCognitiveState()
+    for _ in range(3):
+        state.record("Please explain the space shuttle.", "")
+        state.record("Please be formal just this once.", "")
+    assert not state.snapshot()["preferences"]
+    state.record("Please be casual.", "")
+    state.record("Please be formal.", "")
+    state.record("Please be casual.", "")
+    assert not state.snapshot()["preferences"]
+
+
+def test_tool_recovery_is_scoped_reversible_and_excludes_raw_text():
+    from cognition.reflection import recovery_cue
+    state = EdgeCognitiveState()
+    for _ in range(2):
+        state.record_tool_outcome("csv_summary", ok=False, error_type="tool_error", detail="PRIVATE DATA")
+    state.record_tool_outcome("email_send", ok=False, error_type="needs_approval")
+    state.record_tool_outcome("PRIVATE", ok=True)
+    snapshot = state.snapshot()
+    assert not recovery_cue(snapshot, {"email_send"})
+    assert "headers" in recovery_cue(snapshot, {"csv_summary"})
+    reply = answer_reflection("skills", snapshot, user_id="guest")
+    assert "PRIVATE" not in reply and "headers" in reply and "failed" in reply
+    state.record_tool_outcome("csv_summary", ok=True)
+    snapshot = state.snapshot()
+    assert not recovery_cue(snapshot, {"csv_summary"})
+    assert "succeeded after" in answer_reflection("skills", snapshot, user_id="guest")
+    assert reflection_request("/reflect skills") == "skills"
+    assert reflection_request("How did you learn my preferences?") == "learning"

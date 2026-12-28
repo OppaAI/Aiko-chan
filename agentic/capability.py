@@ -105,7 +105,8 @@ _CAPABILITY_SYSTEM_OVERLAYS: dict[str, str] = {
               "repo_write_file(relative_path='work/<goal>/main.py', content=source) FIRST. "
               "Run the saved script with sandbox_run only after the write succeeds. "
               "When the user requests OpenCode output in Aiko-Playground, call opencode_coder with playground_path.",
-    "everyday": "Use the conversion, summary, or translation tool directly. Save a note only when asked.",
+    "everyday": "Use local tools for precise calculations, dates, times and CSV statistics. "
+                "Never guess missing column names or time zones. Only save a note when asked.",
     "multi_agent": "Delegate to subagent teams for parallel investigation; combine their findings into one answer.",
 }
 
@@ -223,7 +224,9 @@ _CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "it_ops": ("disk space", "disk usage", "free memory", "ram usage", "system health", "cpu usage",
                "large files", "running processes", "system logs", "service status", "docker containers"),
     "note_taking": ("save a note", "take a note", "make a note", "write a note", "checklist", "take notes"),
-    "everyday": ("convert", "translate", "translation", "summarize", "summarise", "unit conversion"),
+    "everyday": ("convert", "translate", "translation", "summarize", "summarise", "unit conversion",
+                 "calculate", "percent of", "time zone", "timezone", "what time", "days between",
+                 "days after", "days before", "csv", "spreadsheet"),
     "weather": ("weather", "forecast", "northern lights", "aurora forecast"),
     "multi_agent": ("multi agent", "agent team", "delegate to agents", "subagents", "parallel agents"),
     "social": ("telegram", "discord", "slack", "matrix message", "youtube", "threads", "bluesky", "mastodon", "pixelfed", "post", "publish", "social",

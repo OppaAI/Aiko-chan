@@ -402,3 +402,88 @@ def test_menu_search_changes_the_next_step_and_cannot_run_sibling_calls(monkeypa
     monkeypatch.setattr(ag, "_stream_agent_message", model)
     ag.run_agentic_chat(loop, "find a tool for flora", include_history=False)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("verb", ["approve", "deny"])
+def test_conscience_review_tracks_real_ids_and_keeps_reads_repeatable(monkeypatch, verb):
+    from cognition.conscience import hooks
+    from agentic.tasks import task_recap
+
+    uid = "rowan"
+    code = "abcdef123456"
+    monkeypatch.setenv("AIKO_ADMIN_IDS", uid)
+    monkeypatch.setattr(ag, "current_user_id", lambda: uid)
+    owner = SimpleNamespace(_user_id=uid)
+    ctx = ag.AgentContext(user_id=uid, run_id="run-abcdef")
+    state = ag.TaskState("read")
+    gate = {"decision": "escalate", "escalation_id": code}
+    result = ag._tool_gate_result("repo_read_file", {}, gate)
+    ag._persist_ccc_approval(ctx, code, "repo_read_file", {"relative_path": "README.md"}, state)
+    with open_task(uid, goal="Read project docs") as run:
+        run.record(result, write=False, run_id=ctx.run_id)
+        tid = run.id
+    for message in (ag._approval_reply(result), task_overview(uid), task_recap(uid)):
+        assert "approve ccc-" + code in message and "deny ccc-" + code in message
+    core = SimpleNamespace(resolve_escalation=lambda *a, **k: True)
+    monkeypatch.setattr("cognition.conscience.conscience_for", lambda *a, **k: core)
+    calls = []
+    def execute(name, args, state, **kwargs):
+        calls.append(name)
+        return ag.ToolResult(True, name, args, "docs")
+    monkeypatch.setattr(ag, "execute_tool_with_policy", execute)
+    hooks.resolve_ccc_approval(f"{verb} ccc-{code}", user_id=uid, owner=owner)
+    assert calls == (["repo_read_file"] if verb == "approve" else [])
+    assert "paused" in task_overview(uid)
+    with open_task(uid, resume=tid) as run:
+        assert not run.completed_writes
+        assert run.steps[-1]["ok"] is (verb == "approve")
+        if verb == "deny":
+            assert run.steps[-1]["error"] == "approval_denied"
+
+
+def test_decline_exact_run_only_while_interactive(monkeypatch):
+    from system.schedule import scheduled_execution
+
+    uid = "rowan"
+    monkeypatch.setattr(ag, "current_user_id", lambda: uid)
+    monkeypatch.setattr(ag, "can_approve", lambda uid: False)
+    monkeypatch.setattr(ag, "execute_tool_with_policy", lambda *a, **k: pytest.fail("denial dispatched an action"))
+    owner = SimpleNamespace(_user_id=uid)
+    ctx = ag.AgentContext(user_id=uid, run_id="run-123abc")
+    ag._persist_pending_approval(ctx, "email_send", {"body": "private"}, ag.TaskState("test"))
+    path = ag._pending_approval_path(ctx)
+    with open_task(uid, goal="Share the plan") as run:
+        run.record(ag.ToolResult(False, "email_send", {}, '{"run_id":"run-123abc"}',
+                                 error_type="needs_approval"), write=True)
+        tid = run.id
+    for phrase in ("no", "please explain deny run-123abc", "deny run-123abc then send it", "deny run-999999"):
+        assert ag._maybe_resume_approval(owner, phrase) is None
+    token = scheduled_execution.set(True)
+    try:
+        assert ag._maybe_resume_approval(owner, "deny run-123abc") is None
+    finally:
+        scheduled_execution.reset(token)
+    assert path.exists()
+    emitted = []
+    reply = ag._maybe_resume_approval(owner, "  DENY RUN-123ABC ", token_callback=emitted.append)
+    assert emitted == [reply] and "private" not in reply and "declined" in reply
+    assert not path.exists()
+    assert ag._maybe_resume_approval(owner, "approve run-123abc") is None
+    with open_task(uid, resume=tid) as run:
+        assert not run.approval and not run.completed_writes
+        assert run.steps[-1]["error"] == "approval_denied"
+
+
+def test_approval_can_lead_to_a_separate_conscience_decision():
+    with open_task("rowan", goal="Save a note") as run:
+        run.record(ag.ToolResult(False, "save_note", {}, '{"run_id":"run-abcdef"}',
+                                 error_type="needs_approval"), write=True)
+        tid = run.id
+    record_approval("rowan", "run-abcdef", ag.ToolResult(False, "save_note", {},
+                    '{"escalation_id":"123456789abc"}', error_type="needs_approval"))
+    assert "ccc-123456789abc" in task_overview("rowan")
+    record_approval("rowan", "run-abcdef", None)
+    assert "ccc-123456789abc" in task_overview("rowan")
+    record_approval("rowan", "ccc-123456789abc", ag.ToolResult(True, "save_note", {}, '{"path":"notes/a.md"}'))
+    with open_task("rowan", resume=tid) as run:
+        assert run.completed_writes == {"save_note"} and "notes/a.md" in run.context()

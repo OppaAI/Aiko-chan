@@ -82,6 +82,11 @@ This project currently serves as:
 - **Staged warmup** — ASR, VAD, TTS, and microphone warmed during boot
 
 ### 🤖 Agentic Skills
+
+See [Working with Aiko on Jetson](docs/JETSON_TASKS.md) for tested examples, local limits,
+feedback controls and task recovery. The [Playground guide](docs/SELF_CODING.md)
+covers isolated Python tests and human review of code changes.
+
 - **ReAct task loop** — LLM plans, calls tools, observes, repeats until done
 - **Toolkit modules** — Web search, fetch, planning, scheduling, workspace notes, photo ingestion, repo inspection
 - **Skill registry** — Markdown workflow definitions in `agentic/skillsets/*.md`
@@ -220,6 +225,11 @@ uv run python main.py --clear-mem # wipe all memories and exit
 | `/memory-history <id>` | Compare a current note with up to three earlier versions |
 | `/recall <topic>` | Find relevant personal notes |
 | `/correct <id> <fact>` | Replace a note and retain its history |
+| `/reflect [topic]` | Review simulated mood, style, learning, skills, tools or awareness |
+| `/calc (8 + 2) * 3` | Calculate locally using decimal arithmetic |
+| `/time Asia/Tokyo` | Show current time or convert a dated time between zones |
+| `/csv table.csv [column] [by group]` | Inspect or aggregate a CSV in the current workspace |
+| `approve <id>` or `deny <id>` | Decide one action with the full `run-` or `ccc-` ID |
 | `/task <goal>` | Start a tracked tool task |
 | `/tasks [id]` | View recent tasks or inspect one task’s progress |
 | `/resume <id> [answer]` | Continue a paused task or answer Aiko’s question |
@@ -264,6 +274,13 @@ ending in `.patch`, such as `work/greeting/voice-fix.patch`. Aiko requests
 approval, uses the PC bridge in plan mode with an isolated source worktree,
 and saves the resulting draft in the Playground. Review and test the draft
 before applying it to the live checkout.
+
+The default bridge address is `http://127.0.0.1:8793/coder` on the Jetson.
+A PC-hosted bridge needs a working local tunnel or a trusted HTTPS
+`AIKO_OPENCODE_URL` ending in `/coder`. Set the bridge token privately
+through `AIKO_OPENCODE_TOKEN` or `~/.aiko/opencode_coder.token`.
+`AIKO_OPENCODE_SOURCE_DIR` must name the absolute Aiko-chan checkout on the
+bridge host. Check this path before approving any request.
 
 The bridge uses its configured model by default. Set `AIKO_OPENCODE_MODEL`
 to select a different `provider/model` for Playground drafts.

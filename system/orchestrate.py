@@ -1558,7 +1558,7 @@ def run_session(ui, args) -> None:
             cmd = user_input.strip().lower()
             command = cmd.split(maxsplit=1)[0] if cmd else ""
             routed_commands = {"/remember", "/memory", "/memory-history", "/recall", "/correct", "/think", "/web",
-                               "/reflect", "/task", "/tasks", "/resume", "/resolve-task"}
+                               "/reflect", "/calc", "/time", "/csv", "/task", "/tasks", "/resume", "/resolve-task"}
             if user_input.startswith('/') and command not in routed_commands and cmd not in {"/clear", "/reset"}:
 
                 if cmd in ('/quit', '/exit'):
@@ -1645,7 +1645,11 @@ def run_session(ui, args) -> None:
                         '/memory-history <id>     — compare the current note with earlier versions',
                         '/recall <topic>          — find matching notes',
                         '/correct <id> <fact>     — replace a note and retain its history',
-                        '/reflect                 — review my simulated mood, preferences and recent results',
+                        '/reflect [topic]         — mood, style, learning, tools, skills or awareness',
+                        '/calc (8 + 2) * 3        — calculate locally',
+                        '/time Asia/Tokyo         — local time there, or /time YYYY-MM-DD HH:MM UTC to Tokyo',
+                        '/csv table.csv [column] [by group] — inspect or summarize a workspace CSV',
+                        'approve <id> or deny <id> — decide one reviewed action using its full run- or ccc- ID',
                         '/task <goal>             — work on a task with tools',
                         '/tasks                   — check recent task progress',
                         '/resume <id> [answer]    — continue unfinished work or answer Aiko',

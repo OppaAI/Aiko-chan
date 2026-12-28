@@ -961,7 +961,7 @@ def _default_playbooks() -> list[dict[str, Any]]:
         # ── Everyday ──────────────────────────────────────────────────
         {
             "id": "everyday_summarize",
-            "name": "Summarize pasted text and save the summary",
+            "name": "Summarize pasted text",
             "triggers": ["summarize", "tldr", "tl;dr", "sum up", "condense this"],
             "semantic_triggers": [
                 "summarize this text for me",
@@ -971,14 +971,12 @@ def _default_playbooks() -> list[dict[str, Any]]:
             "requires_any": ["summar", "tldr", "condense", "sum up"],
             "capabilities": ["everyday"],
             "nodes": [
-                {"id": "summary", "tool": "text_summarize", "args": {"text": "$prompt", "max_sentences": 5}},
-                {"id": "save", "tool": "save_note", "depends_on": ["summary"],
-                 "args": {"title": "$title", "content": "$result:summary", "folder": "notes"}},
+                {"id": "summary", "tool": "text_summarize", "args": {"text": "$source_text", "max_sentences": 5}},
             ],
         },
         {
             "id": "everyday_translate_save",
-            "name": "Translate short text and save both versions",
+            "name": "Translate short text to the requested language",
             "triggers": ["translate", "translation", "in japanese", "in english", "日本語に", "英語に"],
             "semantic_triggers": [
                 "translate this to Japanese",
@@ -988,9 +986,7 @@ def _default_playbooks() -> list[dict[str, Any]]:
             "requires_any": ["translat", "日本語", "英語", "japanese", "english"],
             "capabilities": ["everyday"],
             "nodes": [
-                {"id": "tr", "tool": "text_translate", "args": {"text": "$prompt", "target": "Japanese"}},
-                {"id": "save", "tool": "save_note", "depends_on": ["tr"],
-                 "args": {"title": "$title", "content": "$result:tr", "folder": "notes"}},
+                {"id": "tr", "tool": "text_translate", "args": {"text": "$source_text", "target": "$language"}},
             ],
         },
         {
@@ -1445,6 +1441,23 @@ def plan_from_master(user_input: str, cap_ids: list[str] | None = None, embedder
         if not ranked or ranked[0][0] <= 0:
             return None
     plan = ranked[0][1]
+
+    # Older accounts can have seeded copies of the original hard-coded
+    # translation and automatic note nodes. Rebind at execution without
+    # rewriting their playbook files. Ambiguous requests need the agent.
+    language_tool = {"everyday_translate_save": "text_translate",
+                     "everyday_summarize": "text_summarize"}.get(plan.get("id"))
+    if language_tool:
+        from agentic.quick_tasks import local_request
+        request = local_request(user_input)
+        if not request or request.tool != language_tool or request.note_title:
+            return None
+        extras["$source_text"] = request.args["text"]
+        arguments = {"text": "$source_text"}
+        if language_tool == "text_translate":
+            extras["$language"] = request.args["target"]
+            arguments["target"] = "$language"
+        plan = {**plan, "nodes": [{"id": "transform", "tool": language_tool, "args": arguments}]}
 
     # If the playbook references a registered graph (graph_id), use it directly
     # instead of building from inline nodes. Prefer common.graphs (all workflows)

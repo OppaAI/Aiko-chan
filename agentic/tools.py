@@ -32,6 +32,7 @@ from agentic.toolkit import self_improve  # noqa: F401
 from agentic.toolkit import reports  # noqa: F401
 from agentic.toolkit import research  # noqa: F401
 from agentic.toolkit import self_improve_write  # noqa: F401
+from agentic.toolkit import everyday, tables  # noqa: F401
 from agentic.toolkit import it_ops  # noqa: F401  # IT + everyday helpers (Jetson-safe)
 from agentic.toolkit import coding  # noqa: F401  # safe coding-agent loop for Ministral-3B
 from agentic.toolkit import needle_team  # noqa: F401  # Needle 3 multi-agent delegation

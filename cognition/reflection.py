@@ -11,16 +11,26 @@ _STYLE = (
     ("action_confirmation", "ask_before_acting", "ask before acting"),
     ("support_style", "listen", "listen first when you vent"),
     ("support_style", "practical", "offer a useful next step when you vent"),
+    ("feedback_style", "challenge", "challenge your assumptions when you ask for feedback"),
+    ("feedback_style", "gentle", "give you gentle, specific feedback"),
+    ("feedback_style", "direct", "lead with my honest assessment when you ask for feedback"),
 )
+STYLE_LABELS = {(key, value): label for key, value, label in _STYLE}
+STYLE_EVIDENCE = {f"{key}={value}" for key, value in STYLE_LABELS}
+
 _QUESTIONS = {
     "overview": {"/reflect", "what have you learned about yourself", "how have you changed"},
-    "style": {"what have you learned about my preferences", "how do i like you to respond",
+    "learning": {"/reflect learning", "why do you respond this way", "how did you learn my preferences",
+                 "how have you adapted to me", "what feedback have you learned from me"},
+    "skills": {"/reflect skills", "what have you learned from your mistakes", "what do you need to improve",
+               "what went wrong last time", "what are you getting better at", "what are your strengths and weaknesses"},
+    "style": {"/reflect style", "what have you learned about my preferences", "how do i like you to respond",
               "what have you learned about how i like you to respond", "what are my response preferences"},
-    "tools": {"how reliable have your tools been", "how are your tools doing", "how did your last tool calls go"},
-    "awareness": {"are you conscious", "are you really conscious", "are you sentient", "are you self aware",
+    "tools": {"/reflect tools", "how reliable have your tools been", "how are your tools doing", "how did your last tool calls go"},
+    "awareness": {"/reflect awareness", "are you conscious", "are you really conscious", "are you sentient", "are you self aware",
                   "are you self-aware", "do you have feelings", "do you have real feelings",
                   "are you alive", "have you reached the singularity"},
-    "mood": {"how are you feeling", "how are you feeling today", "how are you feeling right now",
+    "mood": {"/reflect mood", "how are you feeling", "how are you feeling today", "how are you feeling right now",
              "what's your mood", "what is your mood", "what mood are you in"},
 }
 _LISTEN = re.compile(
@@ -61,6 +71,64 @@ def support_preference(text: str) -> str | None:
     return None
 
 
+_FEEDBACK_STYLES = {
+    "challenge my assumptions": "challenge", "push back on my ideas": "challenge",
+    "be gentle": "gentle", "give me gentle feedback": "gentle",
+    "be direct": "direct", "give me direct feedback": "direct",
+}
+
+
+def style_request(text: str) -> tuple[str, str] | None:
+    """Only explicit, lasting requests for a specific kind of conversation."""
+    if not text or len(text) > 160 or "\n" in text.strip():
+        return None
+    phrase = " ".join(text.casefold().replace("’", "'").split()).rstrip(".!")
+    phrase = re.sub(r"^(?:hey )?aiko[, ]+", "", phrase)
+    if value := support_preference(phrase):
+        return "support_style", value
+    reset = re.fullmatch(r"(?:please )?forget my (feedback|support|venting) (?:style|preferences?)", phrase)
+    if reset:
+        return ("feedback_style" if reset[1] == "feedback" else "support_style"), ""
+    match = re.fullmatch(
+        r"(?:(?:from now on|in future),? )?when i (?:ask for (?:your )?(?:opinion|feedback|advice)|share an idea),? "
+        r"(?:please )?(?:always )?([a-z ]+)", phrase)
+    if match and (value := _FEEDBACK_STYLES.get(match[1])):
+        return "feedback_style", value
+    if phrase in {"from now on, challenge my assumptions", "from now on challenge my assumptions",
+                  "always challenge my assumptions"}:
+        return "feedback_style", "challenge"
+    return None
+
+
+def style_confirmation(key: str, value: str) -> str:
+    if not value:
+        subject = "giving feedback" if key == "feedback_style" else "listening when you vent"
+        return f"🙂: I’ve cleared your preference about {subject}. You can still tell me what you need in the moment."
+    return "🙂: I’ll " + STYLE_LABELS[key, value] + ". You can change that anytime."
+
+
+def _feedback_cue(text: str, preferences: dict) -> str:
+    if not re.search(
+        r"\b(?:what do you (?:think|make) of|what do you think (?:about|of)|"
+        r"give me (?:your |some )?(?:honest )?(?:feedback|opinion)|"
+        r"(?:review|critique|evaluate) my|does (?:my|this) (?:plan|idea) (?:work|make sense)|"
+        r"should i|challenge my assumptions|push back on (?:my|this))\b", text, re.I,
+    ):
+        return ""
+    style = preferences.get("feedback_style")
+    if re.search(r"\b(?:be gentle|gently|go easy on me)\b", text, re.I):
+        style = "gentle"
+    elif re.search(r"\b(?:be direct|give it to me straight)\b", text, re.I):
+        style = "direct"
+    elif re.search(r"\b(?:challenge my assumptions|push back on)\b", text, re.I):
+        style = "challenge"
+    return {
+        "challenge": "Test one consequential assumption against the evidence. Explain what would change your view. Avoid forced disagreement.",
+        "gentle": "Give honest feedback gently. Notice a specific strength where warranted and suggest one useful improvement.",
+        "direct": "Lead with your independent assessment and the most important reason. Mention any important uncertainty.",
+    }.get(style, "")
+
+
 def conversation_cue(text: str, preferences: dict) -> str:
     """Select one response style. Explicit wishes override the stored default."""
     direct = re.sub(r'"[^"]*"|\x60[^\x60]*\x60', "", text or "")
@@ -76,7 +144,7 @@ def conversation_cue(text: str, preferences: dict) -> str:
         return "Check the correction against the evidence. Own any specific mistake and adjust the next action."
     if re.search(r"\b(?:i (?:finally |just )?(?:finished|succeeded|got it working|did it)|we did it|it finally works)\b", direct, re.I):
         return "Share the small win. Notice what actually worked and let them enjoy it before suggesting more work."
-    return ""
+    return _feedback_cue(direct, preferences)
 
 
 def _style(preferences: dict) -> str:
@@ -85,6 +153,28 @@ def _style(preferences: dict) -> str:
         return "I haven’t learned a stable response preference from you yet."
     joined = ", ".join(learned[:-1]) + " and " + learned[-1] if len(learned) > 1 else learned[0]
     return f"I’ve learned to {joined}."
+
+
+def _learning(snapshot: dict) -> str:
+    preferences = snapshot.get("preferences") or {}
+    origins = snapshot.get("preference_origins") or {}
+    direct, repeated, previous = [], [], []
+    for key, value, label in _STYLE:
+        if preferences.get(key) != value:
+            continue
+        source = origins.get(key)
+        group = direct if source == "explicit" else repeated if source == "repeated" else previous
+        group.append(label)
+    lines = []
+    if direct:
+        lines.append("You asked me directly to " + " and ".join(direct) + ".")
+    if repeated:
+        lines.append("I picked up repeated requests to " + " and ".join(repeated) + ".")
+    if previous:
+        lines.append("I have an older preference to " + " and ".join(previous) + ". I don’t have its original context.")
+    if not lines:
+        return "I haven’t settled on any response preferences for you yet. You can tell me what works for you."
+    return " ".join(lines) + " A request for this turn takes priority."
 
 
 def _task_outcomes(user_id: str) -> str:
@@ -121,7 +211,7 @@ def _task_outcomes(user_id: str) -> str:
             bits.append(f"{failed} did not complete")
         if open_count:
             bits.append(f"{open_count} still open")
-        return "In the last 7 days of self-directed work: " + ", ".join(bits) + "."
+        return "Of the tracked tasks updated in the last 7 days, " + ", ".join(bits) + "."
     except Exception:
         return ""
 
@@ -147,6 +237,78 @@ def _tools(snapshot: dict) -> str:
     return summary + "."
 
 
+# Only public tool labels go back into conversation. Dynamic names and raw
+# arguments can contain content from a connected system or a private file.
+_SKILLS = {
+    "calculate": "arithmetic", "unit_convert": "unit conversion", "convert_time": "time conversion",
+    "calendar_math": "calendar calculations", "csv_summary": "CSV analysis",
+    "repo_read_file": "reading source files", "repo_search_text": "searching source files",
+    "codebase_search": "code lookup", "code_apply_patch": "applying edits",
+    "repo_write_file": "writing code", "sandbox_run": "sandbox testing",
+    "read_workspace_file": "workspace reading", "save_note": "note saving", "write_report": "reports",
+    "adaptive_search": "web search", "deep_read": "page reading", "deep_research": "research",
+    "text_summarize": "text summaries", "text_translate": "translation",
+    "schedule_reminder": "reminders", "schedule_job": "scheduling",
+}
+_CHECKS = {
+    "calculate": "check the arithmetic expression and its limits",
+    "unit_convert": "check that the units measure the same quantity",
+    "convert_time": "confirm the date, source zone and any clock change",
+    "calendar_math": "verify both dates and whether to include the start day",
+    "csv_summary": "inspect the headers and check for missing or nonnumeric values",
+    "repo_read_file": "verify the checkout and file path before reading",
+    "repo_search_text": "narrow the query to the relevant folder",
+    "codebase_search": "check the current source instead of relying on an index",
+    "sandbox_run": "check the last test result and verify the latest edit in isolation",
+    "read_workspace_file": "confirm the saved workspace path",
+    "adaptive_search": "narrow the question and verify a primary source",
+    "text_translate": "check that the model returned an actual translation",
+}
+_NOT_ATTEMPTS = {"needs_approval", "approval_denied", "conscience_refuse", "conscience_skip",
+                 "batch_paused", "repeated_tool_call", "worker_scope", "playground_scope"}
+
+
+def _recent_samples(snapshot: dict) -> dict[str, list[bool]]:
+    samples = {}
+    for row in snapshot.get("tool_outcomes", [])[:6]:
+        if not isinstance(row, dict) or type(row.get("ok")) is not bool:
+            continue
+        name = row.get("tool")
+        if isinstance(name, str) and name in _SKILLS and str(row.get("error_type")) not in _NOT_ATTEMPTS:
+            samples.setdefault(name, []).append(row["ok"])
+    return samples
+
+
+def _skills(snapshot: dict) -> str:
+    samples = _recent_samples(snapshot)
+    if not samples:
+        return "I don’t have enough recent results to describe my strengths or setbacks yet."
+    lines = []
+    for name, outcomes in samples.items():
+        label = _SKILLS[name]
+        successes = sum(outcomes)
+        if len(outcomes) > 1 and outcomes[0] and not outcomes[1]:
+            lines.append(f"My latest attempt at {label} succeeded after an earlier failure.")
+        elif not outcomes[0]:
+            check = _CHECKS.get(name, "verify the last outcome before trying again")
+            lines.append(f"My latest attempt at {label} failed. I’d {check}.")
+        elif len(outcomes) > 1:
+            lines.append(f"For {label}, {successes} of my last {len(outcomes)} attempts succeeded.")
+        else:
+            lines.append(f"My last attempt at {label} succeeded.")
+        if len(lines) == 3:
+            break
+    return " ".join(lines) + " This is a small sample of tool results."
+
+
+def recovery_cue(snapshot: dict, offered: set[str]) -> str:
+    """One grounded suggestion for a repeated problem with a currently relevant tool."""
+    for name, results in _recent_samples(snapshot).items():
+        if name in offered and name in _CHECKS and results[:2] == [False, False]:
+            return f"Recent difficulty with {name}. Before retrying, {_CHECKS[name]}."
+    return ""
+
+
 def _mood(snapshot: dict) -> str:
     if snapshot.get("uncertainty", 0) > 0.35 or snapshot.get("contradictions"):
         return "I’m in a cautious mode. I’d like to check what’s uncertain before I draw conclusions."
@@ -164,6 +326,10 @@ def answer_reflection(kind: str, snapshot: dict, *, user_id: str) -> str:
     if kind == "awareness":
         return ("🤔: I simulate self-awareness. I can recall things you’ve told me, check my actions and "
                 "adjust how I respond. Those abilities don’t establish that I have subjective experience.")
+    if kind == "learning":
+        return "🙂: " + _learning(snapshot)
+    if kind == "skills":
+        return "🤔: " + _skills(snapshot)
     if kind == "style":
         return "🙂: " + _style(snapshot.get("preferences") or {})
     if kind == "tools":

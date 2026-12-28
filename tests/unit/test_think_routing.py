@@ -667,3 +667,108 @@ def test_reflection_checks_inbound_and_outbound_without_model_recall(monkeypatch
     monkeypatch.setattr(hooks, "gate_respond", lambda **kw: ("refuse", "blocked", ""))
     monkeypatch.setattr(think, "_emit", lambda *a, **kw: None)
     assert think.route("How are you feeling?") == "blocked"
+
+
+@pytest.fixture
+def local_think(tmp_path, monkeypatch):
+    from agentic import agentic as ag
+    from cognition.attention import EdgeCognitiveState
+    from cognition.conscience import hooks
+
+    monkeypatch.setenv("USER_SPACE_ROOT", str(tmp_path / "users"))
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path / "work"))
+    monkeypatch.setattr(think_module, "_AGENTIC_MODE_ON", True)
+    monkeypatch.setattr(think_module, "current_user_id", lambda: "test-local")
+    monkeypatch.setattr(ag, "current_user_id", lambda: "test-local")
+    monkeypatch.setattr(EdgeCognitiveState, "should_attempt", lambda *a, **kw: (True, "", "proceed"))
+    think = _bare_think()
+    think._client = None
+    think._history = []
+    think._history_lock = threading.RLock()
+    calls = []
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: calls.append("in") or ("allow", "", ""))
+    monkeypatch.setattr(ag, "_gate_tool_call", lambda name, *a, **kw: calls.append(name))
+    monkeypatch.setattr(think, "_route_intent", lambda *a, **kw: pytest.fail("unexpected intent model"))
+    monkeypatch.setattr(think, "agentic_chat", lambda *a, **kw: pytest.fail("unexpected agent model"))
+    monkeypatch.setattr(think, "_emit", lambda *a, **kw: None)
+    monkeypatch.setattr(think, "_finalize_response", lambda raw, reply, **kw: calls.append("out") or reply)
+    return think, calls
+
+
+def test_local_route_keeps_policy_and_history_without_generative_routing(local_think, monkeypatch):
+    from cognition.conscience import hooks
+    from agentic import agentic as ag
+
+    think, calls = local_think
+    raw = "Convert 50 km to miles"
+    reply = think.route(raw)
+    assert "31.06856" in reply and calls == ["in", "unit_convert", "out"]
+    assert think.last_turn() == (raw, reply)
+    assert not think._active_user_ids
+    calls.clear()
+    monkeypatch.setattr(ag, "_gate_tool_call", lambda *a, **kw: {"decision": "refuse"})
+    assert "31.06856" not in think.route(raw) and calls == ["in", "out"]
+    calls.clear()
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: ("refuse", "blocked", ""))
+    assert think.route(raw) == "blocked" and not calls
+
+
+def test_tracked_calculation_journals_verified_output_only(local_think):
+    from agentic.tasks import task_overview
+
+    think, calls = local_think
+    assert "0.3" in think.route("/task Calculate 0.1 + 0.2")
+    assert calls == ["in", "calculate", "out"]
+    assert "done" in task_overview("test-local")
+    assert "divide by zero" in think.route("/task Calculate 1/0")
+    assert "paused" in task_overview("test-local")
+    assert "done" not in task_overview("someone-else")
+
+
+def test_constraint_forwards_to_chat_without_local_tool(local_think, monkeypatch):
+    from cognition.conscience import hooks
+    think, calls = local_think
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: ("caution", "", "clarify"))
+    monkeypatch.setattr(think, "chat", lambda *a, **kw: kw["system_note"])
+    assert think.route("Calculate 1+2") == "clarify"
+    assert not calls
+
+
+def test_direct_feedback_is_gated_and_immediately_explainable(local_think, monkeypatch):
+    from cognition.attention import EdgeCognitiveState
+    from cognition.conscience import hooks
+
+    think, calls = local_think
+    state = EdgeCognitiveState()
+    monkeypatch.setattr("cognition.attention.for_identity", lambda uid: state)
+    assert "challenge" in think.route("When I ask for feedback, challenge my assumptions.")
+    assert "challenge" in think.route("/reflect learning")
+    assert calls == ["in", "out", "in", "out"]
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: ("refuse", "blocked", ""))
+    assert think.route("When I ask for feedback, be gentle.") == "blocked"
+    assert state.snapshot()["preferences"]["feedback_style"] == "challenge"
+
+
+@pytest.mark.parametrize("action", ["clarify", "defer", "degrade_chat"])
+def test_known_read_only_requests_stay_grounded_when_the_planner_is_uncertain(local_think, monkeypatch, action):
+    from cognition.attention import EdgeCognitiveState
+    from cognition.conscience import hooks
+    from agentic.tasks import open_task
+
+    think, calls = local_think
+    monkeypatch.setattr(EdgeCognitiveState, "should_attempt", lambda *a, **k: (False, "low confidence", action))
+    monkeypatch.setattr(think, "_soft_gate_reply", lambda *a, **k: "deferred heavy work")
+    with open_task("test-local", goal="Example project"):
+        pass
+    assert "simulate self-awareness" in think.route("Are you conscious?")
+    assert "Example project" in think.route("/tasks")
+    assert "120" in think.route("/calc (12.5+2.5)*8")
+    assert think.route("/reflect skills")
+    assert think.last_prompt_debug == {"mode": "reflection", "topic": "skills"}
+    assert calls == ["in", "out", "in", "out", "in", "calculate", "out", "in", "out"]
+    for raw in ("Write me a program", "/task Save a note", 'Translate "Hi" into French',
+                'Calculate 2+2 and save it as a note titled "New"'):
+        assert think.route(raw) == "deferred heavy work"
+    monkeypatch.setattr(hooks, "gate_respond", lambda **kw: ("refuse", "blocked", ""))
+    assert think.route("Are you conscious?") == "blocked"
+    assert think.route("/calc 2+2") == "blocked"

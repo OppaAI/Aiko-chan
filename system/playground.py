@@ -67,6 +67,20 @@ def playground_dir() -> Path:
     return Path.home() / "Aiko-Playground"
 
 
+def playground_read_path(value: str, root: Path | None = None) -> Path:
+    """Bind a source read to the same checkout as the requested Playground work."""
+    root = (root or playground_dir()).resolve()
+    if not (root / "GOALS.md").is_file():
+        raise ValueError("Playground checkout is missing GOALS.md")
+    if not isinstance(value, str):
+        raise ValueError("Use a Playground path")
+    requested = Path(value.strip())
+    path = requested if requested.is_absolute() else root / requested
+    if not path.is_relative_to(root) or ".." in path.parts or path.resolve() != path:
+        raise ValueError("Choose a file inside the active Playground checkout")
+    return path
+
+
 def playground_work_path(value: str, root: Path | None = None) -> Path:
     """Resolve a worker output under work/<goal>/, including symlink checks."""
     root = (root or playground_dir()).resolve()
@@ -93,9 +107,8 @@ AIKO-PLAYGROUND BUILD SESSION (one bounded session per tick)
 You are Aiko, doing one self-coding work session in your workshop.
 Repo: {playground_dir} | Time box: {max_minutes} min.
 
-All repo_* file tools accept absolute paths under that repo dir above
-(relative paths resolve against a different checkout — always use the
-absolute {playground_dir}/... form).
+Use repo_read_file and repo_search_text for Playground files. Relative
+paths start in this Playground. Use codebase_search for Aiko's own code.
 Create plans, new code, tests and checkpoints with repo_write_file;
 use code_apply_patch for existing files. Run Python scripts and test scripts
 with sandbox_run (it invokes this repo's sandbox/run.py). These scoped work

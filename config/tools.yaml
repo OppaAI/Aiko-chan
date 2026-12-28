@@ -169,6 +169,24 @@
       "skill": false
     },
     {
+      "handler": "agentic.toolkit.everyday:calculate",
+      "name": "calculate",
+      "description": "Compute decimal arithmetic with + - * /, parentheses or '15% of 80'.",
+      "props": {
+        "expression": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expression"
+      ],
+      "domain": "everyday",
+      "react": true,
+      "graph": true,
+      "wiki": false,
+      "skill": false
+    },
+    {
       "handler": "agentic.toolkit.flow:calendar_create",
       "name": "calendar_create",
       "description": "Create a Google Calendar event. No calendar backend is configured — the node returns a graceful not-connected result instead of failing the run.",
@@ -186,6 +204,30 @@
       "props": {},
       "domain": "scheduling",
       "react": false,
+      "graph": true,
+      "wiki": false,
+      "skill": false
+    },
+    {
+      "handler": "agentic.toolkit.everyday:calendar_math",
+      "name": "calendar_math",
+      "description": "Count calendar days from start to end or add signed days to start. Dates are YYYY-MM-DD or today.",
+      "props": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "days": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start"
+      ],
+      "domain": "everyday",
+      "react": true,
       "graph": true,
       "wiki": false,
       "skill": false
@@ -661,6 +703,30 @@
       "skill": false
     },
     {
+      "handler": "agentic.toolkit.everyday:convert_time",
+      "name": "convert_time",
+      "description": "Current time in to_zone, or convert at (YYYY-MM-DD HH:MM) from from_zone. Use IANA names like Asia/Tokyo.",
+      "props": {
+        "to_zone": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "from_zone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "to_zone"
+      ],
+      "domain": "everyday",
+      "react": true,
+      "graph": true,
+      "wiki": false,
+      "skill": false
+    },
+    {
       "handler": "agentic.toolkit.plan:create_checklist",
       "name": "create_checklist",
       "description": "Make checklist.",
@@ -679,6 +745,30 @@
       ],
       "domain": "planning",
       "always_on": true,
+      "react": true,
+      "graph": true,
+      "wiki": false,
+      "skill": false
+    },
+    {
+      "handler": "agentic.toolkit.tables:csv_summary",
+      "name": "csv_summary",
+      "description": "Inspect workspace CSV headers and row count. Set column for sum, mean, min and max. Optional group_by.",
+      "props": {
+        "relative_path": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "group_by": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative_path"
+      ],
+      "domain": "everyday",
       "react": true,
       "graph": true,
       "wiki": false,
@@ -2871,7 +2961,7 @@
     {
       "handler": "agentic.toolkit.it_ops:text_translate",
       "name": "text_translate",
-      "description": "Translate short text via LLM (passthrough fallback).",
+      "description": "Translate short text into a specified language.",
       "props": {
         "text": {
           "type": "string"

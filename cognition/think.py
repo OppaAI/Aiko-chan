@@ -77,7 +77,9 @@ from cognition.knowledge.schema import KNOWLEDGE_QUERY_INSTRUCT
 from cognition import CONTEXT_POOL
 from cognition.recall_budget import fit_block as _fit_recall_block
 from system.log      import get_logger
-from cognition.reflection import answer_reflection, conversation_cue, reflection_request
+from cognition.reflection import (
+    answer_reflection, conversation_cue, reflection_request, style_confirmation, style_request,
+)
 from system.schedule import DueJob, schedule_job_record, list_schedule_records, cancel_schedule_record
 from system.userspace import current_user_id, current_display_name, user_profile_path
 from system import brain_trace as _brain_trace
@@ -1259,7 +1261,7 @@ class AikoThink:
             last_review = (snap.get("response_reviews") or [{}])[0]
             if snap.get("contradictions") or last_review.get("flags"):
                 volatile_parts.append(state_obj.reflection_summary())
-            if set(snap.get("preferences", {})) - {"support_style"}:
+            if set(snap.get("preferences", {})) - {"support_style", "feedback_style"}:
                 volatile_parts.append(state_obj.preference_guidance())
             if snap.get("durable_lessons"):
                 volatile_parts.append(state_obj.lesson_guidance())
@@ -1466,6 +1468,23 @@ class AikoThink:
                     self._emit(ccc_reply, token_callback=token_callback)
                     return ccc_reply
 
+            # These exact requests already have a bounded, read-only answer.
+            # A low prediction for a generative task must not replace that
+            # answer with an unrelated clarification about an earlier turn.
+            # Inbound review, tool policy and output review still apply.
+            from agentic.quick_tasks import local_request
+            from agentic.tasks import task_request
+            reflection = reflection_request(user_input)
+            tracked_request = task_request(user_input)
+            local = local_request(user_input) if _AGENTIC_MODE_ON and not system_note and not reflection else None
+            bounded_read = not system_note and (
+                reflection is not None
+                or (tracked_request is not None and tracked_request[0] in {"/tasks", "recap"})
+                or (local is not None and not local.note_title and local.tool in {
+                    "calculate", "calendar_math", "unit_convert", "convert_time", "csv_summary",
+                })
+            )
+
             # Self-assessment *before* quaternary routing so localchat/webchat
             # also get executable soft outcomes (defer / clarify / degrade_chat).
             try:
@@ -1490,7 +1509,7 @@ class AikoThink:
                         "self_consistency=checked from latest response review",
                     ],
                 )
-                if not ok:
+                if not ok and not bounded_read:
                     log.info("[route] should_attempt action=%s reason=%s", gate_action, gate_reason)
                     reply = self._soft_gate_reply(
                         user_input, gate_action, gate_reason, token_callback=token_callback,
@@ -1534,9 +1553,9 @@ class AikoThink:
                 # agentic/webchat/localchat classification entirely rather than
                 # competing with them. See module docstring "Deep-think mode".
                 from cognition.memory.commands import answer_memory_request, answer_pinned_fact, memory_request
-                from agentic.tasks import task_request
-                reflection = reflection_request(user_input)
-                if reflection:
+                from cognition.attention import EDGE_COGNITION_ENABLED
+                style = style_request(user_input) if EDGE_COGNITION_ENABLED else None
+                if reflection or local or style:
                     _verdict, _text = self._apply_gate_verdict(
                         *self._collect_inbound_gate(_gate_future, user_input, user_id),
                         user_input=user_input, user_id=user_id, token_callback=token_callback,
@@ -1545,13 +1564,21 @@ class AikoThink:
                         return _text
                     if _text:
                         return self.chat(user_input, token_callback=token_callback, system_note=_text)
+                    if local:
+                        return self._answer_local(user_input, local, token_callback)
                     from cognition.attention import for_identity
-                    reply = answer_reflection(reflection, for_identity(user_id).snapshot(), user_id=user_id)
-                    self.last_prompt_debug = {"mode": "reflection", "topic": reflection}
+                    state = for_identity(user_id)
+                    if style:
+                        state.set_response_preference(*style)
+                        state.persist()
+                        reply = style_confirmation(*style)
+                        self.last_prompt_debug = {"mode": "style", "topic": style[0]}
+                    else:
+                        reply = answer_reflection(reflection, state.snapshot(), user_id=user_id)
+                        self.last_prompt_debug = {"mode": "reflection", "topic": reflection}
                     self.last_usage = {"completion_text": reply}
                     return self._finish_direct_turn(user_input, reply, token_callback)
                 note_request = memory_request(user_input)
-                tracked_request = task_request(user_input)
                 if tracked_request:
                     _verdict, _text = self._apply_gate_verdict(
                         *self._collect_inbound_gate(_gate_future, user_input, user_id),
@@ -2682,6 +2709,16 @@ class AikoThink:
             include_history=include_history,
         )
 
+    def _answer_local(self, raw, request, callback, task_run=None):
+        from agentic.quick_tasks import run_local
+        reply, success = run_local(self, request, task_run=task_run)
+        self.last_prompt_debug = {"mode": "local_tool", "tool": request.tool, "ok": success}
+        self.last_usage = {"completion_text": reply}
+        final = self._finish_direct_turn(raw, reply, callback)
+        if task_run is not None:
+            task_run.finish(success and bool(final))
+        return final
+
     def _task_command(self, command, argument, uid, raw, callback, system_note, gate, started):
         from agentic.tasks import TaskUnavailable, first_question, open_task, resolve_task, task_overview, task_recap
         from cognition.conscience import hooks
@@ -2730,6 +2767,9 @@ class AikoThink:
                         return system_note
                 if callback:
                     callback(f"__STATUS__:task:{run.id}\n")
+                from agentic.quick_tasks import local_request
+                if not system_note and (local := local_request(request)):
+                    return self._answer_local(raw, local, callback, task_run=run)
                 return self.agentic_chat(
                     request, token_callback=callback, _from_route=True, system_note=system_note,
                     gate_result=gate, task_run=run,

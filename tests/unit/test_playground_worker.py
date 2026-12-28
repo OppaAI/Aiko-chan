@@ -449,3 +449,94 @@ def test_opencode_local_bridge_uses_only_the_configured_source_and_rejects_redir
     for _, body in seen:
         assert body["workdir"] == "/pc/Aiko-chan" and body["worktree"] and not body["auto"]
         assert body["model"] == "explicit-coder"
+
+
+def _worker_hold(playground, monkeypatch, *, tool="repo_write_file", path="work/g/main.py", state=None):
+    from dataclasses import replace
+    monkeypatch.setenv("AIKO_ADMIN_IDS", "worker-test")
+    monkeypatch.setenv("WORKSPACE_ROOT", str(playground.parent / "workspace"))
+    code = "abcd12345678"
+    gate = Mock(return_value={"decision": "escalate", "escalation_id": code})
+    monkeypatch.setattr(ag, "_gate_tool_call", gate)
+    args = {"relative_path": path}
+    if tool == "repo_write_file":
+        args["content"] = "print(42)"
+    result = ag.execute_tool_with_policy(
+        tool, args, state or ag.TaskState("private original request"),
+        ctx=replace(context(playground), unattended=True))
+    assert result.error_type == "needs_approval"
+    pending = ag._ccc_pending_approval_path("worker-test", code)
+    assert pending.exists()
+    assert pending.stat().st_mode & 0o077 == 0
+    assert "private original request" not in pending.read_text()
+    resolved = Mock(side_effect=[True, False])
+    monkeypatch.setattr("cognition.conscience.conscience_for", lambda *_a, **_k: NS(resolve_escalation=resolved))
+    return NS(_user_id="worker-test", _memorize=None), code, pending, gate
+
+
+def test_idle_worker_hands_off_only_one_scoped_action(playground, monkeypatch):
+    from cognition.conscience.hooks import resolve_ccc_approval
+    owner, code, pending, gate = _worker_hold(playground, monkeypatch)
+    target = playground / "work/g/main.py"
+    assert not target.exists()
+    assert ag._resume_ccc_approval(NS(_user_id="other"), code) is None
+    assert pending.exists()
+    reply = resolve_ccc_approval(f"approve ccc-{code}", user_id="worker-test", owner=owner)
+    assert reply.startswith("{") and json.loads(reply)["ok"], reply
+    assert target.read_text() == "print(42)"
+    assert not pending.exists()
+    assert "open question" in resolve_ccc_approval(f"approve ccc-{code}", user_id="worker-test", owner=owner)
+    assert gate.call_count == 1
+
+
+@pytest.mark.parametrize("reason", ["disabled", "file", "role", "account", "checkout", "deny"])
+def test_worker_hold_refuses_stale_or_denied_action(playground, monkeypatch, reason):
+    from cognition.conscience.hooks import resolve_ccc_approval
+    owner, code, pending, _ = _worker_hold(playground, monkeypatch)
+    target = playground / "work/g/main.py"
+    if reason == "disabled":
+        (playground / "loop").mkdir()
+        (playground / "loop/disabled").touch()
+    elif reason == "file":
+        target.parent.mkdir(parents=True)
+        target.write_text("user edit")
+    elif reason == "role":
+        monkeypatch.setattr(ag, "can_approve", lambda uid: False)
+    elif reason == "account":
+        monkeypatch.setattr(ag, "current_user_id", lambda: "another")
+    elif reason == "checkout":
+        monkeypatch.setenv("AIKO_PLAYGROUND_DIR", str(playground.parent / "other"))
+    decision = "deny" if reason == "deny" else "approve"
+    reply = resolve_ccc_approval(f"{decision} ccc-{code}", user_id="worker-test", owner=owner)
+    assert ("alone" if reason == "deny" else "Nothing ran") in reply, reply
+    assert not pending.exists()
+    assert target.read_text() == "user edit" if reason == "file" else not target.exists()
+
+
+def test_worker_report_keeps_receipts_but_no_tool_output(playground, monkeypatch):
+    state = ag.TaskState("private original request")
+    goal = playground / "work/g"
+    goal.mkdir(parents=True)
+    for tool, name in (("sandbox_run", "main.py"), ("repo_write_file", "CHECKPOINT.md")):
+        (goal / name).write_text("test")
+        state.record(ag.ToolResult(True, tool, {"relative_path": str(goal / name)}, "private tool output"))
+    owner, code, pending, _ = _worker_hold(playground, monkeypatch, path="work/g/REPORT.md", state=state)
+    assert "private tool output" not in pending.read_text()
+    assert json.loads(ag._resume_ccc_approval(owner, code))["ok"]
+    assert (goal / "REPORT.md").is_file()
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_relative_playground_reads_match_the_write_checkout(playground, monkeypatch, interactive):
+    monkeypatch.setattr(ag, "_gate_tool_call", lambda *a, **kw: None)
+    ctx = ag.AgentContext(user_id="worker-test", playground_requested=True) if interactive else context(playground)
+    target = playground / "work/example/main.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("print(193)")
+    state = ag.TaskState("read a Playground file")
+    result = ag.execute_tool_with_policy("repo_read_file", {"relative_path": "work/example/main.py"}, state, ctx=ctx)
+    assert result.ok and result.content == "print(193)"
+    search = ag.execute_tool_with_policy("repo_search_text", {"query": "193"}, state, ctx=ctx)
+    assert search.ok and payload(search.content)["matches"][0]["file"] == str(target)
+    wrong = ag.execute_tool_with_policy("repo_read_file", {"relative_path": "../README.md"}, state, ctx=ctx)
+    assert wrong.error_type == ("playground_scope" if interactive else "worker_scope")

@@ -419,6 +419,8 @@ def resolve_ccc_approval(user_input: str, user_id: str | None = None, owner=None
                     return "Approval recorded, but I could not finish that request. Please try again."
             return "Approval recorded. Please send the request again to continue."
         _discard_ccc_approval(user_id, escalation_id)
+        from agentic.tasks import record_approval
+        record_approval(user_id, f"ccc-{escalation_id}", None)
         # A denial resets trust for this content (consecutive-approval
         # streaks break on refuse — no silent graduation past a no).
         try:

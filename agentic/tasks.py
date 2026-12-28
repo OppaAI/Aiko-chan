@@ -35,6 +35,18 @@ CREATE TABLE IF NOT EXISTS task_dialogue(
 """
 _ID = re.compile(r"[0-9a-f]{10}")
 _APPROVAL = re.compile(r"(?:run-|ccc-)[0-9a-f]{6,64}")
+
+
+def _approval_code(payload: dict, default: str = "") -> str:
+    # Conscience keeps a bare hex ID on disk. People see and answer ccc-<id>.
+    code = payload.get("escalation_id")
+    if code:
+        code = "ccc-" + str(code).lower().removeprefix("ccc-")
+    else:
+        code = str(payload.get("run_id") or default)
+    return code if _APPROVAL.fullmatch(code) else ""
+
+
 _ASK_FIRST = re.compile(
     r"\bask me for (?P<detail>[^.!?\n]{2,85}?) before (?:you |starting\b|creating\b|doing\b|continuing\b)",
     re.I,
@@ -193,12 +205,11 @@ class TaskRun:
             self.pending = ""
         if result.error_type == "needs_approval":
             try:
-                data = json.loads(result.content)
-                code = data.get("escalation_id") or data.get("run_id") or run_id
+                self.approval = _approval_code(json.loads(result.content), run_id)
             except (ValueError, AttributeError, TypeError):
-                code = run_id
-            self.approval = code if _APPROVAL.fullmatch(str(code)) else ""
-            self.status = "approval"
+                self.approval = _approval_code({}, run_id)
+            # An unaddressable pause cannot be resolved by an approval command.
+            self.status = "approval" if self.approval else "paused"
         elif write and not result.ok and result.error_type in {
             "execution_error", "tool_exception", "timeout", "tool_timeout", "outcome_unknown",
         }:
@@ -380,7 +391,7 @@ def task_overview(uid, task_id=""):
             if pending:
                 lines.append(f"  After checking the result, use /resolve-task {mid} with completed or not-run.")
         if approval:
-            lines.append(f"  Waiting for your review of {approval}.")
+            lines.append(f"  Review the original request, then reply with approve {approval} or deny {approval}.")
         if question and status == "waiting for answer":
             lines.append(f"  {question}")
     return "\n".join(lines)
@@ -392,7 +403,7 @@ def task_recap(uid: str) -> str:
         return "🙂: I don’t have any tracked tasks for us yet."
     with closing(_open(uid)) as db:
         rows = db.execute(
-            "SELECT t.id,t.goal,t.status,t.steps,t.pending,d.question FROM tasks t "
+            "SELECT t.id,t.goal,t.status,t.steps,t.pending,d.question,t.approval FROM tasks t "
             "LEFT JOIN task_dialogue d ON d.task_id=t.id AND d.owner=t.owner "
             "WHERE t.owner=? AND t.status!='done' ORDER BY t.updated DESC LIMIT 4", (uid,),
         ).fetchall()
@@ -414,11 +425,13 @@ def task_recap(uid: str) -> str:
         lines.append("Use /tasks to see more tasks and their status.")
         return "\n".join(lines)
 
-    mid, goal, status, steps, pending, question = rows[0]
+    mid, goal, status, steps, pending, question, approval = rows[0]
     intro = f"🙂: We were working on “{_safe(goal, 150)}.”"
     if pending or status == "check":
         return intro + f" I couldn’t verify the last action. After checking, use /resolve-task {mid} with completed or not-run."
     if status == "approval":
+        if approval:
+            return intro + f" Please review the original action, then reply with approve {approval} or deny {approval}."
         return intro + " I’m waiting for your approval before I can continue."
     if status == "waiting for answer" and question:
         return (intro + f" I asked, “{_safe(question, 180)}” "
@@ -436,7 +449,7 @@ def _last_artifact(steps: str) -> str:
 
 
 def record_approval(uid, code, result):
-    """Link a separately claimed approval to its task, without replaying it."""
+    """Record a one-shot result, or a denial (None), without replaying the task."""
     try:
         if not uid or uid == "guest" or not code or not _path(uid).exists():
             return
@@ -448,6 +461,13 @@ def record_approval(uid, code, result):
             ).fetchone()
             if row:
                 run = TaskRun(db, uid, row[0], row[1], json.loads(row[2]), status="paused")
-                run.record(result, write=True)
+                previous = next((s for s in reversed(run.steps) if s.get("error") == "needs_approval"), {})
+                write = bool(previous.get("write", True))
+                if result is None:
+                    run.steps.append({"tool": previous.get("tool", "action"), "ok": False,
+                                      "write": write, "error": "approval_denied"})
+                    run.save()
+                else:
+                    run.record(result, write=write)
     except Exception:
         log.warning("Could not update the task after approval", exc_info=True)

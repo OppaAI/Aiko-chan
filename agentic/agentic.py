@@ -662,6 +662,21 @@ def _ccc_pending_approval_path(user_id: str | None, escalation_id: str, *, creat
     return root / f"{escalation_id}.json"
 
 
+def _worker_review_target(root: Path, tool: str, args: dict) -> list[int] | None:
+    """Bind a paused worker step to its original checkout and file version."""
+    from system.playground import playground_dir, playground_work_path
+    if tool not in {"repo_write_file", "code_apply_patch", "sandbox_run"} or root != playground_dir().resolve():
+        raise ValueError("Playground review scope changed")
+    target = playground_work_path(args.get("relative_path", ""), root)
+    if str(target) != args.get("relative_path"):
+        raise ValueError("Playground review destination changed")
+    try:
+        info = target.stat()
+    except FileNotFoundError:
+        return None
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
 def _persist_ccc_approval(
     ctx: AgentContext,
     escalation_id: str,
@@ -684,11 +699,29 @@ def _persist_ccc_approval(
         },
         "created_at": time.time(),
     }
+    if ctx.worker_root is not None:
+        if redact_data(args) != args:
+            raise ValueError("Cannot save credentials in a worker review")
+        payload["context"]["worker_root"] = str(ctx.worker_root)
+        payload["context"]["worker_target"] = _worker_review_target(ctx.worker_root, tool, args)
+        # Keep only the ordered receipts needed to revalidate a report. Never
+        # store other files' contents or the full worker transcript here.
+        payload["checkpoint"] = {"goal": "Review one Playground action", "receipts": [
+            {"tool": step["tool"], "ok": step["ok"],
+             "args": {"relative_path": (step.get("args") or {}).get("relative_path")}}
+            for step in state.steps if step["tool"] in {"repo_write_file", "code_apply_patch", "sandbox_run"}
+        ]}
     path = _ccc_pending_approval_path(ctx.user_id, escalation_id, create_parent=True)
-    temp_path = path.with_suffix(".tmp")
     with _CCC_APPROVAL_LOCK:
-        temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-        temp_path.replace(path)
+        fd, temporary = tempfile.mkstemp(prefix=".review-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, ensure_ascii=False, default=str)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
 
 def _discard_ccc_approval(user_id: str | None, escalation_id: str) -> None:
@@ -722,6 +755,17 @@ def _resume_ccc_approval(owner, escalation_id: str) -> str | None:
     if saved_user_id != base_ctx.user_id:
         log.warning("agentic: refused CCC resume for a different user")
         return None
+    worker_root = None
+    if saved_context.get("worker_root"):
+        try:
+            worker_root = Path(saved_context["worker_root"])
+            if (base_ctx.unattended or saved_user_id != current_user_id() or not can_approve(saved_user_id)
+                    or data.get("escalation_id") != escalation_id
+                    or "worker_target" not in saved_context
+                    or _worker_review_target(worker_root, tool_name, args) != saved_context["worker_target"]):
+                raise ValueError("Playground review is stale")
+        except (OSError, ValueError, TypeError):
+            return "The Playground file, worker settings or permissions changed. Nothing ran. Please request a fresh review."
     saved_workspace = saved_context.get("workspace")
     resume_ctx = AgentContext(
         client=base_ctx.client,
@@ -732,12 +776,15 @@ def _resume_ccc_approval(owner, escalation_id: str) -> str | None:
         run_id=saved_context.get("run_id") or base_ctx.run_id,
         approval_bypass=frozenset(saved_context.get("approval_bypass") or ()),
         conscience_bypass=frozenset({tool_name}),
+        worker_root=worker_root,
     )
     state = TaskState(goal=str(checkpoint.get("goal") or f"resume CCC approval {escalation_id}"))
+    if worker_root is not None:
+        state.steps.extend(checkpoint.get("receipts", []))
     _append_step_trace(resume_ctx, "conscience_approval_resume", {"tool": tool_name, "escalation_id": escalation_id})
     result = execute_tool_with_policy(tool_name, args, state, ctx=resume_ctx)
     from agentic.tasks import record_approval
-    record_approval(saved_user_id, escalation_id, result)
+    record_approval(saved_user_id, f"ccc-{escalation_id}", result)
     return result.observation()
 
 
@@ -791,9 +838,15 @@ def _protected_action(name: str) -> bool:
 
 
 def _maybe_resume_approval(owner, user_input: str, token_callback=None) -> str | None:
-    if not _looks_like_approval_reply(user_input):
+    denial = re.fullmatch(r"(?:deny|reject)\s+(run-[0-9a-f]{6,64}|r\d[\w-]{0,120})",
+                          (user_input or "").strip(), re.I)
+    if not denial and not _looks_like_approval_reply(user_input):
         return None
     base_ctx = _agent_context(owner)
+    if base_ctx.unattended:
+        return None
+    if denial and base_ctx.user_id != current_user_id():
+        return "Please use the same account that requested this step. I left it paused."
     match = re.search(r"\b(run-[0-9a-f]+|r\d[0-9A-Za-z_-]*)\b", user_input or "", re.I)
     if match:
         run_id = match.group(1)
@@ -816,7 +869,7 @@ def _maybe_resume_approval(owner, user_input: str, token_callback=None) -> str |
             if data.get("user_id", ctx.user_id) != ctx.user_id:
                 raise ValueError("approval belongs to another user")
             tool_name = str(data.get("tool") or "")
-            if _protected_action(tool_name):
+            if not denial and _protected_action(tool_name):
                 if ctx.user_id != current_user_id() or not can_approve(ctx.user_id):
                     return "Only the active owner or an administrator can approve this action. Nothing ran."
                 if not match or not re.fullmatch(r"approve\s+" + re.escape(run_id), user_input.strip(), re.I):
@@ -830,6 +883,13 @@ def _maybe_resume_approval(owner, user_input: str, token_callback=None) -> str |
             path.unlink(missing_ok=True)
             log.warning("agentic: malformed pending approval %s discarded", run_id)
             return "That saved approval is invalid. Nothing was executed. Please send the request again."
+    if denial:
+        from agentic.tasks import record_approval
+        record_approval(ctx.user_id, ctx.run_id, None)
+        reply = f"I declined {ctx.run_id} and left {tool_name} undone."
+        if token_callback:
+            token_callback(reply)
+        return reply
     state = TaskState(goal=f"resume approval {ctx.run_id}")
     resume_ctx = AgentContext(
         client=ctx.client, llm_model=ctx.llm_model, embedder=ctx.embedder,
@@ -1152,6 +1212,11 @@ def _validate_args(name: str, args: object) -> ToolResult | None:
 def _classify_result(name: str, args: dict, content: str, attempts: int = 1) -> ToolResult:
     """Convert legacy string tool output into a structured result."""
     from agentic.outcomes import tool_outcome
+    # A document may itself be JSON or start with a bracketed phrase.
+    # Its contents are data, never a request for approval or a tool status.
+    read_error = {"read_workspace_file": "[read failed:", "repo_read_file": "[repo read failed:"}.get(name)
+    if read_error and isinstance(content, str) and not content.startswith(read_error):
+        return ToolResult(True, name, args, content, attempts=attempts)
     outcome = tool_outcome(content)
     return ToolResult(ok=outcome.ok, tool=name, args=args, content=outcome.content,
                       error_type=outcome.error_type, retryable=outcome.retryable,
@@ -1375,6 +1440,7 @@ _PREFERENCE_READ_ONLY_TOOLS = frozenset({
     "repo_file_tree", "repo_read_file", "repo_search_text", "search_jobs",
     "list_schedule", "list_reminders", "scan_photo_workspace", "summarize_task_state",
     "unit_convert", "sys_health", "process_top", "text_summarize", "text_translate",
+    "calculate", "calendar_math", "convert_time", "csv_summary",
     "make_plan", "create_checklist", "retrieve_context", "codebase_search", "load_skill",
 })
 
@@ -1468,6 +1534,21 @@ def execute_tool_with_policy(name: str, args: dict, state: TaskState, owner=None
         ctx = replace(ctx, run_id=f"run-{uuid.uuid4().hex}")
     _append_step_trace(ctx, "tool_call", {"tool": name, "args": args})
     worker_authorized = False
+    if (ctx.playground_requested or ctx.worker_root is not None) and name in {
+        "repo_read_file", "repo_search_text", "repo_file_tree",
+    }:
+        try:
+            from system.playground import playground_read_path
+            field = "relative_path" if name == "repo_read_file" else "prefix"
+            path = playground_read_path(args.get(field, ""), ctx.worker_root)
+            args = {**args, field: str(path)}
+            if name == "repo_read_file" and "max_chars" not in args:
+                args["max_chars"] = 2400
+        except (TypeError, ValueError, OSError, RuntimeError) as exc:
+            scope = "worker_scope" if ctx.worker_root is not None else "playground_scope"
+            result = ToolResult(False, name, {}, str(exc), error_type=scope, retryable=True)
+            state.record(result)
+            return result
     if ctx.playground_requested and ctx.worker_root is None:
         # Interactive Playground writes still require human approval. Bind the
         # absolute destination before saving it for review and one-shot replay.
@@ -1576,6 +1657,7 @@ def execute_tool_with_policy(name: str, args: dict, state: TaskState, owner=None
                 f"Review the draft at {draft_dir} and approve it outside this "
                 f"conversation, then reply with approve {ctx.run_id} to run {name}."
             )
+        wait_payload["instruction"] += f" To decline, reply with deny {ctx.run_id}."
         result = ToolResult(ok=False, tool=name, args=args, content=json.dumps(wait_payload, ensure_ascii=False), error_type="needs_approval", retryable=False, metadata={"run_id": ctx.run_id, "checkpoint": state.summary()})
         state.record(result)
         _append_step_trace(ctx, "approval_wait", {"tool": name, "args": args})
@@ -1589,7 +1671,10 @@ def execute_tool_with_policy(name: str, args: dict, state: TaskState, owner=None
             # conscience_skip (social band-ask) must never enter the
             # approval-resume path: the owner approving later would
             # resurrect a post this branch deliberately skipped.
-            if (not ctx.unattended and blocked.get("decision") == "escalate" and escalation_id
+            # An idle coding job can request human review of one scoped
+            # action. Other unattended calls cannot create executable holds.
+            if ((not ctx.unattended or worker_authorized)
+                    and blocked.get("decision") == "escalate" and escalation_id
                     and blocked.get("status") != "conscience_skip"):
                 try:
                     _persist_ccc_approval(ctx, str(escalation_id), name, args, state)
@@ -2463,8 +2548,8 @@ def _approval_reply(result):
             if review:
                 return f"🤔: Please review {result.tool} {review}\n{instruction}"
             return f"🤔: Before I continue, {instruction[0].lower()}{instruction[1:]}"
-        code = data.get("escalation_id")
-        if code:
+        from agentic.tasks import _approval_code
+        if code := _approval_code(data):
             return f"🤔: I need your decision on {result.tool}. Reply with approve {code} or deny {code}."
     except (ValueError, AttributeError, TypeError):
         pass
@@ -2865,6 +2950,19 @@ def _run_agentic_chat_inner(
         # Wiki / skill / policy blocks are never injected upfront — the loop
         # pulls them explicitly via retrieve_context / load_skill when needed.
         experience_guidance = _similar_successful_experience(user_input, _embedder)
+        try:
+            from cognition.attention import for_identity
+            from cognition.reflection import conversation_cue, recovery_cue
+            snapshot = for_identity(trace_ctx.user_id).snapshot()
+            cues = (
+                recovery_cue(snapshot, {schema["function"]["name"] for schema in tools}),
+                conversation_cue(user_input, snapshot.get("preferences", {})),
+            )
+            for cue in cues:
+                if cue:
+                    experience_guidance += "\n" + cue
+        except Exception as exc:
+            log.debug("Interaction feedback unavailable: %s", exc)
         try:
             lessons = failure_lessons_context(user_input, user_id=trace_ctx.user_id)
             experience_guidance += ("\n" + lessons) if lessons else ""

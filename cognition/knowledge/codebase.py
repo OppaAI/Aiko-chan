@@ -28,10 +28,12 @@ import hashlib
 import os
 import re
 import sqlite3
+import stat
 import uuid
 from pathlib import Path
 
 from system.log import get_logger
+from system.source_files import open_source, source_name, source_path
 from system.userspace import current_user_id
 from cognition import reason
 from cognition.memory.vecstore import (
@@ -68,7 +70,6 @@ _EXCLUDE_DIRS = {
     "models", "checkpoints", "outputs", "logs", "data", "datasets",
     "archive", "papers", "assets",
 }
-_EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".so", ".o", ".a", ".onnx", ".bin", ".pt", ".pth", ".gguf", ".npz", ".db", ".sqlite", ".pickle", ".pkl"}
 _TEXT_EXTS = {
     ".py", ".md", ".yaml", ".yml", ".toml", ".json", ".txt", ".sh", ".ini", ".cfg",
     ".rst", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".sql", ".dockerfile",
@@ -126,33 +127,23 @@ def connect_codebase(user_id: str | None = None) -> sqlite3.Connection:
 def _sha1(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
+def _index_path(rel: Path) -> bool:
+    """Also screen historical index hits before the next refresh."""
+    if not source_path(rel) or any(p in _EXCLUDE_DIRS for p in rel.parts):
+        return False
+    return (rel.suffix.lower() in _TEXT_EXTS
+            or rel.name in {"Dockerfile", "Makefile", "LICENSE", "README", "CMakeLists.txt"})
+
+
 def _should_index(path: Path, rel: str) -> bool:
-    # dir excludes
-    for part in Path(rel).parts:
-        if part in _EXCLUDE_DIRS:
-            return False
-    if path.is_symlink():
+    if not _index_path(Path(rel)):
         return False
-    # binary/size guard — skip >1.5 MB files
     try:
-        if path.stat().st_size > 1_500_000:
-            return False
-    except Exception:
+        info = path.lstat()
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 1_500_000
+    except OSError:
         return False
-    # suffix guard
-    suf = path.suffix.lower()
-    if suf in _EXCLUDE_SUFFIXES:
-        return False
-    # allowlist: known text + no suffix but small (e.g. Dockerfile, Makefile)
-    if suf and suf not in _TEXT_EXTS:
-        # still allow if file looks like text (no null bytes)
-        try:
-            chunk = path.read_bytes()[:512]
-            if b"\x00" in chunk:
-                return False
-        except Exception:
-            return False
-    return True
+
 
 def _chunk_text(text: str, chunk_chars: int = CODEBASE_CHUNK_CHARS, overlap: int = CODEBASE_CHUNK_OVERLAP) -> list[str]:
     if chunk_chars <= 0 or overlap < 0 or overlap >= chunk_chars:
@@ -203,16 +194,12 @@ def ingest_codebase(user_id: str | None = None, repo_root: Path | None = None, f
         skipped = 0
         # Collect files
         files: list[Path] = []
-        for p in root.rglob("*"):
-            if not p.is_file():
-                continue
-            try:
-                rel = str(p.relative_to(root))
-            except Exception:
-                continue
-            if not _should_index(p, rel):
-                continue
-            files.append(p)
+        for folder, dirs, names in os.walk(root, followlinks=False):
+            dirs[:] = [d for d in dirs if d not in _EXCLUDE_DIRS and source_name(d)]
+            for name in names:
+                path = Path(folder) / name
+                if _should_index(path, str(path.relative_to(root))):
+                    files.append(path)
         files.sort()
         log.info("codebase ingest: scanning %d files under %s for user %s", len(files), root, uid)
         # Batch embed queue
@@ -221,8 +208,11 @@ def ingest_codebase(user_id: str | None = None, repo_root: Path | None = None, f
             rel = str(fpath.relative_to(root))
             seen_paths.add(rel)
             try:
-                text = fpath.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
+                with open_source(root, fpath) as (source, size):
+                    if size > 1_500_000:
+                        continue
+                    text = source.read(1_500_000).decode("utf-8", "ignore")
+            except (OSError, ValueError):
                 continue
             # Prefix with file path for context
             full_text = f"File: {rel}\n\n" + redact_text(text)
@@ -369,7 +359,7 @@ def search_codebase(query: str, limit: int = 5, *, embedder=None, user_id: str |
             return []
         ph = ",".join("?"*len(ids))
         rows = conn.execute(f"SELECT c.id, c.text, c.chunk_index, c.created_at, c.entities, d.path, d.title FROM codebase_chunks c JOIN codebase_docs d ON d.id=c.doc_id WHERE c.id IN ({ph}) AND c.user_id=?", list(ids)+[uid]).fetchall()
-        by_id = {r["id"]: r for r in rows}
+        by_id = {r["id"]: r for r in rows if _index_path(Path(r["path"]))}
         # entity boost
         try:
             from cognition.memory.memorize import entities_from_json, entity_overlap_score
@@ -388,7 +378,8 @@ def search_codebase(query: str, limit: int = 5, *, embedder=None, user_id: str |
             if s >= CODEBASE_RECALL_THRESHOLD:
                 scored.append((s,cid))
         scored.sort(key=lambda p: (-p[0], by_id[p[1]]["created_at"]))
-        return [dict(by_id[cid])|{"score": s} for s,cid in scored[:limit]]
+        return [dict(by_id[cid]) | {"score": s, "text": redact_text(by_id[cid]["text"])}
+                for s, cid in scored[:limit]]
     finally:
         try: conn.close()
         except Exception: pass

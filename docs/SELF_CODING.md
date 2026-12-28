@@ -18,32 +18,61 @@ knowledge retrieval, similar experiences, or previous chat. It also skips
 capability embedding at the AikoThink entry point. Normal chat retains its
 usual context and behavior.
 
-For each goal, read only the relevant instructions/goal/checkpoint; use small
-paged reads. Create PLAN.md, source, tests, and CHECKPOINT.md with
-`repo_write_file`; edit existing files with `code_apply_patch`. Keep each
-write/patch around 1200 characters so it fits a 512-token tool response.
-Use `sandbox_run` for Python programs and self-contained test scripts. It
-invokes the Playground's `sandbox/run.py` and checks the script's JSON result,
-including failures even when the wrapper exits successfully. This runner
-provides path/time limits, not OS-level isolation of arbitrary Python code.
+Read the goal, relevant instructions and checkpoint in small pages. In a
+Playground session, relative `repo_read_file` and `repo_search_text` paths
+start in that checkout. `codebase_search` queries Aiko’s separate code index.
+Use `offset` to continue a page and a narrower prefix when a search returns
+`partial: true`. The source reader excludes hidden files, links, runtime data
+and generated trees. It redacts recognizable credential patterns. Keep actual
+secrets outside the source tree.
 
-Only writes and executions inside `work/<goal>/` receive the scheduled
-worker's authorization. Other repositories, Playground control files, shell
-commands, secrets paths, and restricted directories remain protected. Normal
-interactive coding still asks for approval; conscience checks and explicit
-confirmation preferences remain in effect. Completion notifications and
-publishing are not automatically authorized by a local coding session; save
-an email draft when those tools are unavailable.
+Work in one `work/<goal>/` folder. Create files with `repo_write_file`,
+edit them with `code_apply_patch` and keep edits small enough for the
+512-token generation budget. The completion sequence is enforced by tool
+receipts from this session.
 
-Generated source stays on disk. Completed tool-call arguments are compacted
-instead of repeatedly carrying whole files; context trimming removes linked
-tool calls/results together and retains the task. Resume the next bounded
-session from CHECKPOINT.md rather than trying to fit an entire project in 8K.
+1. Run a Python check with `sandbox_run` after the last source edit.
+2. Write `CHECKPOINT.md` with the observed result. If blocked, checkpoint
+   the blocker and stop.
+3. Only after a passing check and a later checkpoint, write `REPORT.md`.
+   The worker stops editing that goal for this session after the report.
+
+## Isolated Python checks
+
+The host needs Docker and the exact multi-architecture Python image pinned
+in [system/playground_sandbox.py](../system/playground_sandbox.py). An
+operator can provision it from the repository root with the following command.
+
+```bash
+docker pull "$(.venv/bin/python -c 'from system.playground_sandbox import IMAGE; print(IMAGE)')"
+```
+
+Each run copies the wrapper and one goal into a fresh container. The input
+limit is 8 MiB and 512 files. The container runs as a non-root user with
+network access disabled, a read-only root, a private temporary filesystem,
+a 128 MiB memory limit, 16 processes and a CPU quota. Script-side changes
+disappear when it exits. The sandbox never downloads an image or falls back
+to host Python. A passing exit code only verifies what the check exercised.
+
+## Review and recovery
+
+The scheduled worker can write and test only inside `work/<goal>/`. The
+conscience gate, user-specific confirmation settings and `loop/disabled`
+remain active. If a worker step needs review, the matching owner or admin
+can decide one action with `approve ccc-<id>` or `deny ccc-<id>`. The target
+file and active checkout are checked again on approval. A changed target
+requires a fresh review. Ordinary interactive changes still require
+approval. This worker has no shell, email, publication or PC delegation tool.
+
+Generated source and checkpoints live in the Playground. A later session
+uses the checkpoint to continue and needs fresh test evidence before a report.
+When `MemAvailable` is below `AIKO_IDLE_MIN_AVAILABLE_MB` (default 256 MiB),
+discretionary background jobs defer. The check is separate from reminders.
 
 Validation (no live inference server needed):
 
 ```bash
-python -m pytest tests/unit/test_playground_worker.py tests/unit/test_worker_mode.py \
+.venv/bin/python -m pytest tests/unit/test_playground_worker.py tests/unit/test_worker_mode.py \
   tests/unit/test_agentic_context_fit.py tests/unit/test_coding_safety_retries.py \
   tests/unit/test_think_routing.py tests/unit/test_schedule_crud.py -q
 ```

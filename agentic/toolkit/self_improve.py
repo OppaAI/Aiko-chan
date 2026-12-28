@@ -14,8 +14,13 @@ All operations are read-only and respect repository boundaries.
 
 from __future__ import annotations
 
-from itertools import islice
+import os
+import stat
+from dataclasses import dataclass
 from pathlib import Path
+
+from cognition.memory.redaction import redact_text
+from system.source_files import open_source, source_name, source_path
 
 from agentic.toolkit.common import json_block
 from agentic.registry import TOOLS, tool
@@ -23,7 +28,16 @@ from agentic.registry import TOOLS, tool
 REPO_ROOT = Path(__file__).resolve().parents[2]    # repo directory (the first 2 hierachy directories of this file)
 MAX_REPO_READ_CHARS = 20_000                       # the characters allowed to be read in the repo
 _ALLOWED_TEXT_SUFFIXES = {".py", ".md", ".toml", ".json", ".yaml", ".yml", ".txt", ".sh", ".html", ".css", ".js", ".ts"}   # file suffixes that allowed access
-_SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", "dist", "build"}                    # blacklisted directories
+_MAX_SCAN_BYTES = 8 * 1024 * 1024
+_MAX_LINE_BYTES = 64 * 1024
+_MAX_ENTRIES = 12_000
+
+
+@dataclass
+class _Scan:
+    remaining: int = _MAX_SCAN_BYTES
+    entries: int = 0
+    partial: bool = False
 
 
 # ── Public API ──────────────────────────────────────────────────────────
@@ -40,7 +54,7 @@ def repo_file_tree(prefix: str = "", limit: int = 100) -> str:
 
     Args:
         prefix: Repo-relative path to scope the listing. Empty = repo root.
-            Confined via ``_confine_repo_path``.
+            Confined to an admitted checkout by ``_location``.
         limit: Max files returned, clamped to [1, 1000]. Default 100 to
             fit an 8K context budget (~8-10 tokens/path). Ignored for
             single-file prefix.
@@ -50,18 +64,17 @@ def repo_file_tree(prefix: str = "", limit: int = 100) -> str:
         Returns ``"[repo tree failed: ...]"`` on error.
     """
     try:
-        base = _repo_confine_path(prefix) if prefix else REPO_ROOT
-        if base.is_file():
-            if base.suffix.lower() not in _ALLOWED_TEXT_SUFFIXES:
-                return f"[repo tree failed: unsupported file type: {base.suffix}]"
-            files = [base]
-        else:
-            files = list(islice(_repo_iter_path(base), max(1, min(limit, 1000))))
+        root, base = _location(prefix)
+        scan = _Scan()
+        files = []
+        for path in _files(root, base, scan):
+            if len(files) >= max(1, min(limit, 1000)):
+                scan.partial = True
+                break
+            files.append(_display_path(path))
         return json_block("repo file tree", {
-            "root": str(REPO_ROOT),
-            "prefix": prefix or ".",
-            "count": len(files),
-            "files": [str(p.relative_to(REPO_ROOT)) if REPO_ROOT in p.parents else str(p) for p in files],
+            "root": str(root), "prefix": prefix or ".", "count": len(files),
+            "files": files, "partial": scan.partial,
         })
     except Exception as e:
         return f"[repo tree failed: {e}]"
@@ -74,7 +87,7 @@ def repo_read_file(relative_path: str, max_chars: int = MAX_REPO_READ_CHARS, off
 
     Args:
         relative_path: Repository-relative path to the file to read.
-            Resolved and confined to the repo via ``_confine_repo_path``;
+            Resolved and confined to the repo via ``_location``;
             paths that escape the repository, don't exist, aren't a file,
             or have a disallowed extension are reported as a failure
             rather than raising.
@@ -91,17 +104,32 @@ def repo_read_file(relative_path: str, max_chars: int = MAX_REPO_READ_CHARS, off
         continues. On failure, returns ``"[repo read failed: ...]"``.
     """
     try:
-        path = _repo_confine_path(relative_path)
-        if not path.exists() or not path.is_file():
-            return f"[repo read failed: file not found: {relative_path}]"
+        root, path = _location(relative_path)
         if path.suffix.lower() not in _ALLOWED_TEXT_SUFFIXES:
             return f"[repo read failed: unsupported file type: {path.suffix}]"
-        text = path.read_text(encoding="utf-8", errors="replace")
         offset = max(0, offset)
-        max_chars = max(1, min(max_chars, 50_000))
-        chunk = text[offset:offset + max_chars]
-        if offset + max_chars < len(text):
-            chunk += f"\n[truncated at {offset + max_chars}/{len(text)} chars \u2014 use offset={offset + max_chars} for more]"
+        end = offset + max(1, min(max_chars, 50_000))
+        if offset >= _MAX_SCAN_BYTES:
+            return "[repo read failed: offset exceeds the 8 MiB source limit]"
+        scan = _Scan()
+        pieces = []
+        pos = 0
+        with open_source(root, path) as (stream, size):
+            for _, line in _lines(stream, size, scan):
+                line = redact_text(line)
+                if pos < end and pos + len(line) > offset:
+                    pieces.append(line[max(0, offset - pos):end - pos])
+                pos += len(line)
+                # Keep an exact total on short source files. Large files
+                # stop at the requested page plus a single line of lookahead.
+                if pos > end and size > 8192:
+                    break
+        chunk = "".join(pieces)
+        if pos > end:
+            total = f"/{pos}" if size <= 8192 else ""
+            chunk += f"\n[truncated at {end}{total} chars — use offset={end} for more]"
+        if scan.partial:
+            chunk += "\n[partial read: 8 MiB limit reached]"
         return chunk
     except Exception as e:
         return f"[repo read failed: {e}]"
@@ -121,7 +149,7 @@ def repo_search_text(query: str, prefix: str = "", limit: int = 10) -> str:
             queries are rejected as a failure.
         prefix: Repository-relative path to scope the search to. Empty
             string (default) searches the whole repo. Resolved and
-            confined to the repo via ``_confine_repo_path``.
+            confined to the repo via ``_location``.
         limit: Maximum number of matching files to return. Clamped to
             [1, 200].
 
@@ -136,59 +164,135 @@ def repo_search_text(query: str, prefix: str = "", limit: int = 10) -> str:
         needle = query.casefold().strip()
         if not needle:
             return "[repo search failed: empty query]"
-        base = _repo_confine_path(prefix) if prefix else REPO_ROOT
-        if base.is_file():
-            if base.suffix.lower() not in _ALLOWED_TEXT_SUFFIXES:
-                return f"[repo search failed: unsupported file type: {base.suffix}]"
-            files = [base]
-        else:
-            files = _repo_iter_path(base)
+        if len(needle) > 500:
+            return "[repo search failed: use a query of 500 characters or fewer]"
+        root, base = _location(prefix)
+        scan = _Scan()
         matches = []
-        for path in files:
-            try:
-                for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                    if needle in line.casefold():
-                        matches.append({
-                            "file": str(path.relative_to(REPO_ROOT)) if REPO_ROOT in path.parents else str(path),
-                            "line": lineno,
-                            "text": line.strip()[:240],
-                        })
-                        break
-            except OSError:
-                continue
-            if len(matches) >= max(1, min(limit, 200)):
+        for path in _files(root, base, scan):
+            if not scan.remaining or len(matches) >= max(1, min(limit, 200)):
+                scan.partial = True
                 break
-        return json_block("repo search", {"query": query, "prefix": prefix or ".", "count": len(matches), "matches": matches})
+            try:
+                with open_source(root, path) as (stream, size):
+                    for lineno, line in _lines(stream, size, scan, needle):
+                        if needle not in line.casefold():
+                            continue
+                        line = redact_text(line)
+                        if needle in line.casefold():
+                            matches.append({"file": _display_path(path), "line": lineno, "text": line.strip()[:240]})
+                            break
+            except (OSError, ValueError):
+                if path == base:
+                    raise
+                scan.partial = True
+        return json_block("repo search", {
+            "query": redact_text(query), "prefix": prefix or ".", "count": len(matches),
+            "matches": matches, "partial": scan.partial,
+        })
     except Exception as e:
         return f"[repo search failed: {e}]"
 
 
 # ── Private Helpers ─────────────────────────────────────────────────────
 
-def _repo_confine_path(jail_path: str) -> Path:
-    """Normalize path (resolve symlinks, `..`) and confine within REPO_ROOT; raise if it escapes."""
-    cleaned = jail_path.strip().lstrip("/\\")                      # strip out leading slash symbol
-    requested = Path(jail_path.strip())
-    path = (requested if requested.is_absolute() else REPO_ROOT / cleaned).resolve()
-    if path != REPO_ROOT and REPO_ROOT not in path.parents:        # if resolved path not within repo,
-        from agentic.toolkit.common import resolve_extra_jail
-        extra = resolve_extra_jail(cleaned)                        # sibling-checkout fallback (Playground)
-        if extra is None:
-            raise ValueError(f"path escapes repository: {jail_path}")  # raise error
-        return extra
-    return path                                                    # return the resolved path
+def _location(value: str) -> tuple[Path, Path]:
+    """Select a configured checkout first. Reject links even inside the checkout."""
+    requested = Path(value.strip())
+    path = requested if requested.is_absolute() else REPO_ROOT / requested
+    root = REPO_ROOT
+    if not path.is_relative_to(root):
+        from agentic.toolkit.common import extra_jail_roots
+        root = next((r for r in extra_jail_roots() if path.is_relative_to(r)), None)
+        if root is None:
+            raise ValueError("path escapes repository")
+    if not source_path(path.relative_to(root)) or path.resolve() != path:
+        raise ValueError("restricted or linked source path")
+    return root, path
 
 
-def _repo_iter_path(root: Path = REPO_ROOT):
-    """Recursively yield allowed text files, skipping excluded directories."""
-    for path in root.rglob("*"):                                                    # recursively walk everything under repo root
-        if any(part in _SKIP_DIRS for part in path.relative_to(root).parts):
-            continue                                                                # skip
-        if not path.is_file():                                                      # if path is not a file,
-            continue                                                                # skip
-        resolved = path.resolve()                                                   # grab the resolved path
-        if resolved != root and root not in resolved.parents:
-            continue                                                                # skip
-        if resolved.suffix.lower() in _ALLOWED_TEXT_SUFFIXES:                       # if path has file suffix that allowed access
-            yield resolved                                                          # yield the resolved path
-          
+def _display_path(path: Path) -> str:
+    return str(path.relative_to(REPO_ROOT)) if path.is_relative_to(REPO_ROOT) else str(path)
+
+
+def _files(root: Path, base: Path, scan: _Scan):
+    """Prune before descending. Never traverse generated trees, links or state."""
+    if not base.is_dir():
+        if base.suffix.lower() not in _ALLOWED_TEXT_SUFFIXES:
+            raise ValueError("unsupported file type")
+        with open_source(root, base):
+            pass
+        yield base
+        return
+
+    def walk(folder: Path, fd: int, depth: int):
+        if depth > 32:
+            scan.partial = True
+            return
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                scan.entries += 1
+                if scan.entries > _MAX_ENTRIES:
+                    scan.partial = True
+                    return
+                if not source_name(entry.name):
+                    continue
+                path = folder / entry.name
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                        try:
+                            yield from walk(path, child, depth + 1)
+                        finally:
+                            os.close(child)
+                    elif path.suffix.lower() in _ALLOWED_TEXT_SUFFIXES:
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                            yield path
+                except OSError:
+                    scan.partial = True
+
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield from walk(base, fd, 0)
+    finally:
+        os.close(fd)
+
+
+def _lines(stream, size: int, scan: _Scan, needle: str = ""):
+    """Keep complete lines across chunk boundaries and skip irrelevant blocks in C."""
+    n = 0
+    private = False
+    pending = b""
+    wanted = needle.encode("utf-8")
+    chunk_size = _MAX_LINE_BYTES if needle else 4096
+    while size > 0 and scan.remaining:
+        raw = stream.read(min(chunk_size, size, scan.remaining))
+        if not raw:
+            break
+        scan.remaining -= len(raw)
+        size -= len(raw)
+        block = pending + raw
+        if size:
+            end = block.rfind(b"\n") + 1
+            pending, block = block[end:], block[:end]
+            if len(pending) > _MAX_LINE_BYTES:
+                raise ValueError("source line exceeds 64 KiB")
+        if (wanted and not private and b"PRIVATE KEY-----" not in block and b"\r" not in block
+                and block.isascii() and wanted not in block.lower()):
+            n += block.count(b"\n")
+            continue
+        for row in block.splitlines(keepends=True):
+            n += 1
+            if len(row) > _MAX_LINE_BYTES:
+                raise ValueError("source line exceeds 64 KiB")
+            if b"-----BEGIN " in row and b"PRIVATE KEY-----" in row:
+                private = True
+            if private:
+                if b"-----END " in row and b"PRIVATE KEY-----" in row:
+                    private = False
+                yield n, "[redacted]\n"
+            else:
+                yield n, row.decode("utf-8", "replace").replace("\r\n", "\n")
+    if size > 0:
+        scan.partial = True

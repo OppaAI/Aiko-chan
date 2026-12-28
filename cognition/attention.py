@@ -177,10 +177,14 @@ _persist_pending: set[str] = set()  # identities that need persisting
 _persist_lock = threading.Lock()
 
 
-def _flush_persist_pending() -> None:
-    """Flush all pending identity persists."""
+def _flush_persist_pending(*, scheduled: bool = False) -> None:
+    """Flush the batch once. A stale callback must not claim a newer batch."""
     global _persist_timer
     with _persist_lock:
+        if scheduled and _persist_timer is not threading.current_thread():
+            return
+        if not scheduled and _persist_timer is not None:
+            _persist_timer.cancel()
         _persist_timer = None
         pending = list(_persist_pending)
         _persist_pending.clear()
@@ -694,6 +698,7 @@ class EdgeCognitiveState:
         self._preferences: dict[str, str] = {}
         self._identity_questions: deque[str] = deque(maxlen=3)
         self._preference_counts: dict[str, int] = {}
+        self._preference_origins: dict[str, str] = {}
         # Self-regarding state (about Aiko, not the user). Evidence-gated:
         # raw decisions are recorded every time; durable self-preferences
         # only lock in after repeated support (same rule as user prefs).
@@ -1097,7 +1102,7 @@ class EdgeCognitiveState:
                 self._events, self._open_loops, self._goals, self._lessons,
                 self._tool_outcomes, self._perceptions, self._response_reviews,
                 self._contradictions, self._durable_lessons, self._lesson_counts,
-                self._preferences, self._preference_counts,
+                self._preferences, self._preference_counts, self._preference_origins,
                 self._identity_questions, self._intuitions,
                 self._pending_memory_conflicts, self._self_decisions,
                 self._self_preference_counts, self._self_preferences,
@@ -1196,7 +1201,10 @@ class EdgeCognitiveState:
         if (re.search(r"\b(?:concise|too long|too verbose|less verbose)\b", positive)
                 or directed and re.search(r"\b(?:short|brief)\b", positive)):
             candidates.append(("response_length", "concise"))
-        if re.search(r"\b(?:more detail|detailed|explain|step by step|walk me through)\b", positive):
+        # Asking for an explanation of a topic is a task, not a standing style request.
+        if re.search(r"\b(?:more detail|detailed (?:replies|answers|responses|explanations)|"
+                     r"(?:explain|answer|respond) (?:in detail|step by step)|"
+                     r"always (?:explain|walk me through)|be detailed)\b", positive):
             candidates.append(("explanation_depth", "detailed"))
         if re.search(r"\b(?:ask before|ask me first|with my permission)\b", positive):
             candidates.append(("action_confirmation", "ask_before_acting"))
@@ -1208,6 +1216,7 @@ class EdgeCognitiveState:
     def _forget_preference_keys(self, reset_keys: set[str]) -> None:
         for key in reset_keys:
             self._preferences.pop(key, None)
+            self._preference_origins.pop(key, None)
         for signature in list(self._preference_counts):
             if signature.split("=", 1)[0] in reset_keys:
                 self._preference_counts.pop(signature)
@@ -1222,14 +1231,23 @@ class EdgeCognitiveState:
             if durable in self._durable_lessons:
                 self._durable_lessons.remove(durable)
 
+    def set_response_preference(self, key: str, value: str) -> None:
+        """Apply one known style. Forget contrary evidence when a preference changes."""
+        from cognition.reflection import STYLE_LABELS
+        if (value and (key, value) not in STYLE_LABELS) or key not in {k for k, _ in STYLE_LABELS}:
+            raise ValueError("unknown response preference")
+        with self._lock:
+            self._forget_preference_keys({key})
+            if value:
+                self._preferences[key] = value
+                self._preference_origins[key] = "explicit"
+
     def _apply_explicit_preferences(self, feedback: str) -> bool:
-        """Apply explicit preferences; return True when a reset consumes feedback."""
-        from cognition.reflection import support_preference
+        """Apply explicit preferences. A consumed request needs no implicit learning."""
+        from cognition.reflection import style_request
         lower = (feedback or "").casefold()
-        support = support_preference(lower)
-        if support:
-            self._forget_preference_keys({"support_style"})
-            self._preferences["support_style"] = support
+        if request := style_request(lower):
+            self.set_response_preference(*request)
             return True
         explicit = bool(re.search(r"\b(?:from now on|always|starting now|never)\b", self._unquoted_preference_text(lower)))
         forget_request = re.match(
@@ -1238,10 +1256,12 @@ class EdgeCognitiveState:
         )
         if forget_request and re.search(r"\bpreferences?\b", lower):
             reset_keys = set()
-            if "support" in lower or "vent" in lower:
+            if "feedback" in lower:
+                reset_keys.add("feedback_style")
+            elif "support" in lower or "vent" in lower:
                 reset_keys.add("support_style")
             elif "response" in lower or "style" in lower:
-                reset_keys.update(("response_length", "explanation_depth", "tone", "support_style"))
+                reset_keys.update(("response_length", "explanation_depth", "tone", "support_style", "feedback_style"))
             if "action" in lower or "tool" in lower:
                 reset_keys.add("action_confirmation")
             if "tone" in lower:
@@ -1267,18 +1287,24 @@ class EdgeCognitiveState:
         self._forget_preference_keys(reset_keys)
         for key, value in self._preference_signals(lower):
             # An explicit change starts fresh evidence for this preference.
-            self._forget_preference_keys({key})
-            self._preferences[key] = value
+            self.set_response_preference(key, value)
         return False
 
     def _learn_preferences(self, feedback: str) -> None:
         """Track directed positive feedback, with repeated evidence."""
-        for key, value in self._preference_signals((feedback or "").casefold()):
+        text = self._unquoted_preference_text((feedback or "").casefold())
+        if re.search(r"\b(?:just (?:this|for this)|for (?:this|now)|this (?:time|once|turn|answer) only|only today)\b", text):
+            return
+        for key, value in self._preference_signals(text):
             signature = key + "=" + value
+            for old in list(self._preference_counts):
+                if old.startswith(key + "=") and old != signature:
+                    self._preference_counts.pop(old)
             count = self._preference_counts.get(signature, 0) + 1
             self._preference_counts[signature] = min(count, 3)
-            if count >= 2:
+            if count >= 2 and self._preferences.get(key) != value:
                 self._preferences[key] = value
+                self._preference_origins[key] = "repeated"
 
     def _learn_self_from_turn(self, user: str, assistant: str) -> None:
         """Detect Aiko's own agency signals and evidence-gate self-preferences.
@@ -1610,7 +1636,7 @@ class EdgeCognitiveState:
         """Return a compact diagnostic snapshot without exposing mutable state. Engram snapshot."""
         with self._lock:
             mood = "positive" if self._affect > 0.2 else "negative" if self._affect < -0.2 else "neutral"
-            return {"mood": mood, "affect": round(self._affect, 3), "energy": round(self._energy, 3), "uncertainty": round(self._uncertainty, 3), "attention": self._attention, "open_loops": list(self._open_loops), "goals": [g.text for g in self._goals if g.progress == "active"], "lessons": list(self._lessons), "tool_outcomes": list(self._tool_outcomes), "perceptions": list(self._perceptions), "activity": self._activity, "response_reviews": list(self._response_reviews), "contradictions": list(self._contradictions), "durable_lessons": list(self._durable_lessons), "lesson_evidence": dict(self._lesson_counts), "preferences": dict(self._preferences), "identity_questions": list(self._identity_questions), "intuitions": list(self._intuitions), "self_preferences": dict(self._self_preferences), "self_decisions": list(self._self_decisions), "self_notes": list(self._self_notes), "self_preference_evidence": dict(self._self_preference_counts)}
+            return {"mood": mood, "affect": round(self._affect, 3), "energy": round(self._energy, 3), "uncertainty": round(self._uncertainty, 3), "attention": self._attention, "open_loops": list(self._open_loops), "goals": [g.text for g in self._goals if g.progress == "active"], "lessons": list(self._lessons), "tool_outcomes": list(self._tool_outcomes), "perceptions": list(self._perceptions), "activity": self._activity, "response_reviews": list(self._response_reviews), "contradictions": list(self._contradictions), "durable_lessons": list(self._durable_lessons), "lesson_evidence": dict(self._lesson_counts), "preferences": dict(self._preferences), "preference_origins": dict(self._preference_origins), "identity_questions": list(self._identity_questions), "intuitions": list(self._intuitions), "self_preferences": dict(self._self_preferences), "self_decisions": list(self._self_decisions), "self_notes": list(self._self_notes), "self_preference_evidence": dict(self._self_preference_counts)}
 
     def record_activity(self, activity: str) -> None:
         """Record what the user is currently doing (AIKO_ACTIVITY env).
@@ -1966,7 +1992,19 @@ class EdgeCognitiveState:
                 self._durable_lessons = deque(data.get("durable_lessons", [])[:5], maxlen=5)
                 lesson_counts = {str(k): min(3, int(v)) for k, v in (data.get("lesson_evidence") or {}).items() if str(k) and str(v).isdigit()}
                 self._lesson_counts = dict(list(lesson_counts.items())[-EDGE_COGNITION_MAX_LESSON_EVIDENCE:])
-                self._preferences = {str(k): str(v) for k, v in (data.get("preferences") or {}).items()}
+                from cognition.reflection import STYLE_EVIDENCE, STYLE_LABELS
+                self._preferences = {
+                    k: v for k, v in (data.get("preferences") or {}).items()
+                    if isinstance(v, str) and (k, v) in STYLE_LABELS
+                }
+                self._preference_origins = {
+                    k: v for k, v in (data.get("preference_origins") or {}).items()
+                    if k in self._preferences and v in ("explicit", "repeated")
+                }
+                self._preference_counts = {
+                    sig: min(count, 3) for sig, count in (data.get("preference_evidence") or {}).items()
+                    if sig in STYLE_EVIDENCE and type(count) is int and count > 0
+                }
                 self._identity_questions = deque(data.get("identity_questions", [])[:3], maxlen=3)
                 self._intuitions = deque(data.get("intuitions", [])[:4], maxlen=4)
                 if self._subliminal is not None:
@@ -2022,10 +2060,10 @@ class EdgeCognitiveState:
             self._persistent_loaded = True
 
     def persist(self) -> None:
-        """Queue bounded state for debounced SQLite save. Engram backup.
+        """Save all dirty identities within two seconds of the first change.
 
-        Writes are debounced and batched at run-end or after a short idle
-        period to avoid per-tool-call disk I/O on the hot path.
+        Use a single timer. Sustained tool activity must not defer a save
+        indefinitely or create a new thread for each tool receipt.
         """
         global _persist_timer
         if not EDGE_COGNITION_PERSIST or not self._identity or self._identity == "default":
@@ -2033,10 +2071,14 @@ class EdgeCognitiveState:
         with _persist_lock:
             _persist_pending.add(self._identity)
             if _persist_timer is not None:
-                _persist_timer.cancel()
-            _persist_timer = threading.Timer(2.0, _flush_persist_pending)
+                return
+            _persist_timer = threading.Timer(2.0, _flush_persist_pending, kwargs={"scheduled": True})
             _persist_timer.daemon = True
-            _persist_timer.start()
+            try:
+                _persist_timer.start()
+            except RuntimeError:
+                _persist_timer = None
+                raise
 
     def _do_persist(self) -> None:
         """Actual persistence write (called by timer flush)."""
@@ -2045,7 +2087,8 @@ class EdgeCognitiveState:
         try:
             from cognition.memory.vecstore import connect_sqlite_db
             with self._lock:
-                data = {"open_loops": list(self._open_loops), "goals": [g.text for g in self._goals if g.progress == "active"], "lessons": list(self._lessons), "tool_outcomes": list(self._tool_outcomes), "contradictions": list(self._contradictions), "durable_lessons": list(self._durable_lessons), "lesson_evidence": dict(self._lesson_counts), "preferences": dict(self._preferences), "activity": self._activity, "affect": self._affect, "energy": self._energy, "uncertainty": self._uncertainty, "attention": self._attention, "self_pattern_version": 2, "self_preferences": dict(self._self_preferences), "self_preference_evidence": dict(self._self_preference_counts), "self_notes": list(self._self_notes), "self_decisions": list(self._self_decisions)[:6],
+                data = {"open_loops": list(self._open_loops), "goals": [g.text for g in self._goals if g.progress == "active"], "lessons": list(self._lessons), "tool_outcomes": list(self._tool_outcomes), "contradictions": list(self._contradictions), "durable_lessons": list(self._durable_lessons), "lesson_evidence": dict(self._lesson_counts), "preferences": dict(self._preferences), "preference_origins": dict(self._preference_origins), "activity": self._activity, "affect": self._affect, "energy": self._energy, "uncertainty": self._uncertainty, "attention": self._attention, "self_pattern_version": 2, "self_preferences": dict(self._self_preferences), "self_preference_evidence": dict(self._self_preference_counts), "self_notes": list(self._self_notes), "self_decisions": list(self._self_decisions)[:6],
+                        "preference_evidence": dict(self._preference_counts),
                         "inner_speech": self._inner_speech.snapshot() if self._inner_speech is not None else {},
                         "subliminal": self._subliminal.snapshot_extra() if self._subliminal is not None else {}}
             conn = connect_sqlite_db("memory/memory.db", user_id=self._identity)

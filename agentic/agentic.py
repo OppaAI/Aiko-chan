@@ -1462,11 +1462,15 @@ def dispatch_tool_checked(name: str, args: dict, owner=None, *, conscience_check
         # Never attach exc_info: a traceback can carry sensitive tool
         # input into the logs. Log only the redacted representation.
         log.warning("Tool %s raised unexpectedly: %s", name, redact_text(repr(e)))
+        # Preserve the transient classification tool_outcome gave the
+        # wrapped "[tool error: ...]" string before this direct path.
+        detail = str(e).lower()
         return ToolResult(
             ok=False, tool=name, args=args,
             content=f"[tool error: {redact_text(str(e))}]",
             error_type="tool_error",
-            retryable=False,
+            retryable=any(word in detail for word in
+                          ("timeout", "connection", "empty response")),
         )
     try:
         from cognition.fly_behavior.action_select import record_completed_tool_call

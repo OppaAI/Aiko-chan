@@ -257,3 +257,83 @@ def test_negation_about_another_person_keeps_explicit_style():
     cue = conversation_cue(
         "Review my plan. Don't be direct.", {"feedback_style": "direct"})
     assert "independent assessment" not in cue
+
+
+def test_research_file_reference_does_not_select_everyday():
+    for text in (
+        "Research how Excel handles workbook.xlsx files",
+        "Read a csv parsing paper and cite the findings",
+    ):
+        caps = match_capabilities(text)
+        assert "research" in caps
+        assert "everyday" not in caps
+        profile = resolve_handoff(caps, default_max_iter=10,
+                                  default_research_budget=3)
+        assert profile.research_budget == 3
+    # Strong local actions and compound requests still select everyday.
+    assert "everyday" in match_capabilities(
+        "Total the amount column in sales.csv and email it to me")
+    assert "everyday" in match_capabilities("Open sales.csv")
+    assert "everyday" in match_capabilities(
+        "Research the sales.csv column totals and email them")
+
+
+def test_dotted_text_filename_scan_is_not_quadratic():
+    import time
+    start = time.monotonic()
+    caps = match_capabilities("Research " + "a." * 8000 + "a")
+    assert time.monotonic() - start < 0.5
+    assert "everyday" not in caps
+    # A supported extension at a token start still matches.
+    assert "everyday" in match_capabilities("Open my.workbook.xlsx")
+
+
+def test_interrupt_checked_before_note_length_limit(workspace, monkeypatch):
+    monkeypatch.setattr(ag, "_gate_tool_call", lambda *a, **kw: None)
+    monkeypatch.setattr(ag, "AGENT_NOTE_MAX_CHARS", 10)
+    monkeypatch.setattr("cognition.fly_behavior.should_abort_plan",
+                        lambda uid=None: True)
+    request = local_request(
+        'What is 17% of 239.50 and save it as a note titled "Pct"')
+    reply, success = run_local(SimpleNamespace(user_id="rowan"), request)
+    assert "40.715" in reply and "interrupted" in reply and not success
+    assert not list(workspace.rglob("*.md"))
+
+
+def test_repo_read_cr_only_long_lines_within_limit(repo):
+    (repo / "a.txt").write_bytes((b"a" * 40000 + b"\r") * 2)
+    text = src.repo_read_file("a.txt", max_chars=3)
+    assert text.startswith("aaa")
+    assert "exceeds 64 KiB" not in text
+    (repo / "a.txt").write_bytes((b"a" * 60000 + b"\r") * 3)
+    found = src.repo_search_text("aaaa", prefix="a.txt")
+    assert "exceeds 64 KiB" not in found
+    assert "a.txt" in found
+
+
+def test_directed_not_be_negation_preserved():
+    cue = conversation_cue(
+        "Review my plan. I would prefer you not be gentle.", {})
+    assert "gently" not in cue
+    cue = conversation_cue(
+        "Review my plan. I would prefer you not be direct.",
+        {"feedback_style": "direct"})
+    assert "independent assessment" not in cue
+    # Descriptions of another person still do not negate.
+    cue = conversation_cue(
+        "Review my plan. Be gentle, my boss is not gentle.", {})
+    assert "gently" in cue
+
+
+def test_escaping_transient_exception_stays_retryable(monkeypatch):
+    monkeypatch.setattr(ag, "_gate_tool_call", lambda *a, **kw: None)
+    def boom(*a, **kw):
+        raise TimeoutError("connection timeout")
+    monkeypatch.setattr(ag, "_dispatch_tool_impl", boom)
+    result = ag.dispatch_tool_checked("csv_summary", {})
+    assert not result.ok and result.error_type == "tool_error"
+    assert result.retryable
+    def fatal(*a, **kw):
+        raise ValueError("bad argument")
+    monkeypatch.setattr(ag, "_dispatch_tool_impl", fatal)
+    assert not ag.dispatch_tool_checked("csv_summary", {}).retryable

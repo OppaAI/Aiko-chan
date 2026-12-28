@@ -293,9 +293,11 @@ def _lines(stream, size: int, scan: _Scan, needle: str = ""):
             # line. Hold a trailing CR: it may be half of a CRLF split
             # across chunks.
             end = max(block.rfind(b"\n"), block.rfind(b"\r")) + 1
-            if end and block[end - 1:end] == b"\r":
+            if block.endswith(b"\r"):
                 # Hold the whole final line with its CR until the next
-                # chunk shows whether it was CRLF or CR-only.
+                # chunk shows whether it was CRLF or CR-only. A CR with
+                # bytes already after it is a complete CR-only line and
+                # must not be held, or it merges with the next line.
                 end = max(block.rfind(b"\n", 0, end - 1),
                           block.rfind(b"\r", 0, end - 1)) + 1
             pending, block = block[end:], block[:end]

@@ -269,11 +269,31 @@ def _capability_text_matches(text: str, terms: tuple[str, ...]) -> bool:
 # "research the latest spreadsheet software" is research, not a local
 # file operation. Match a named data file, or an action verb applied
 # to a csv/spreadsheet, never the topic word alone.
+# The filename alternative must not retry inside one dotted token:
+# (?<![\w.-]) anchors at the token start, so "a.a.a..." without a
+# supported extension is scanned once, not once per dot.
 _LOCAL_FILE_ACTION_RE = re.compile(
-    r"\b[\w][\w.-]*\.(?:csv|xlsx|xls|ods)\b"
+    r"(?<![\w.-])[\w][\w.-]*\.(?:csv|xlsx|xls|ods)\b"
     r"|\b(?:summarize|summarise|total|sum|average|analyze|analyse|check|read|open|count|inspect)"
     r"\b[^.!?]{0,40}\b(?:csv|spreadsheet)\b"
     r"|\b(?:csv|spreadsheet)\b[^.!?]{0,40}\b(?:total|sum|average|column|rows?)\b"
+)
+
+# Strong local action: an operation on the file's data, not a mere
+# reference to a file or format. A research turn that only references
+# one ("Research how Excel handles workbook.xlsx files", "Read a csv
+# parsing paper and cite the findings") must not select everyday, or
+# resolve_handoff zeroes its research budget. A strong action inside a
+# compound request ("total the amount column in sales.csv and email
+# it") still selects everyday alongside the other capability.
+_STRONG_LOCAL_FILE_ACTION_RE = re.compile(
+    r"\b(?:summarize|summarise|total|sum|average|analyze|analyse|count)"
+    r"\b[^.!?]{0,40}\b(?:csv|spreadsheet)\b"
+    r"|\b(?:csv|spreadsheet)\b[^.!?]{0,40}\b(?:total|sum|average|column|rows?)\b"
+    r"|(?<![\w.-])[\w][\w.-]*\.(?:csv|xlsx|xls|ods)\b[^.!?]{0,40}"
+    r"\b(?:total|sum|average|column|rows?|email|send|save)\b"
+    r"|\b(?:total|sum|average|column)\b[^.!?]{0,40}"
+    r"(?<![\w.-])[\w][\w.-]*\.(?:csv|xlsx|xls|ods)\b"
 )
 
 _trigger_embed_cache: OrderedDict[tuple, tuple[object | None, np.ndarray]] = OrderedDict()
@@ -398,7 +418,9 @@ def match_capabilities(
     explicit = [cid for cid, terms in _CAPABILITY_KEYWORDS.items()
                 if cid in CAPABILITIES and _capability_text_matches(folded, terms)]
     if "everyday" in CAPABILITIES and "everyday" not in explicit \
-            and _LOCAL_FILE_ACTION_RE.search(folded):
+            and _LOCAL_FILE_ACTION_RE.search(folded) \
+            and ("research" not in explicit
+                 or _STRONG_LOCAL_FILE_ACTION_RE.search(folded)):
         explicit.append("everyday")
     if embedder is not None:
         try:
